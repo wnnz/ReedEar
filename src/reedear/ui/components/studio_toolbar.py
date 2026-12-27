@@ -14,6 +14,7 @@ from reedear.ui.widgets import (
     AppDoubleSpinBox,
     AppPrimaryButton,
     AppSelect,
+    AppToggleButton,
     AppToolButton,
 )
 
@@ -26,10 +27,13 @@ class StudioToolbar(AppCard):
     retranscribe_clicked = Signal()
     auto_range_clicked = Signal()
     save_project_clicked = Signal()
+    edit_meta_clicked = Signal()
+    shortcuts_clicked = Signal()
     export_pdf_clicked = Signal()
     export_svg_clicked = Signal()
     export_png_clicked = Signal()
     export_midi_clicked = Signal()
+    export_xml_clicked = Signal()
     undo_clicked = Signal()
     redo_clicked = Signal()
     zoom_in_clicked = Signal()
@@ -43,6 +47,7 @@ class StudioToolbar(AppCard):
     meter_changed = Signal(str)
     bpm_changed = Signal(float)
     transpose_requested = Signal(int)
+    slide_marks_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent=parent)
@@ -54,7 +59,7 @@ class StudioToolbar(AppCard):
 
     def _build_action_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(5)
 
         self.btn_import = AppPrimaryButton("studio.btn.import_media", icon=FIF.FOLDER_ADD, parent=self)
         self.btn_demo = AppButton("studio.btn.demo_score", icon=FIF.MUSIC, parent=self)
@@ -62,40 +67,57 @@ class StudioToolbar(AppCard):
         self.btn_range = AppButton("studio.btn.auto_range", icon=FIF.ALIGNMENT, parent=self)
         self.btn_save = AppButton("studio.btn.save_project", icon=FIF.SAVE, parent=self)
 
+        self.btn_meta = AppToolButton(FIF.EDIT, "studio.btn.edit_meta", parent=self)
         self.btn_undo = AppToolButton(FIF.LEFT_ARROW, "studio.btn.undo", parent=self)
         self.btn_redo = AppToolButton(FIF.RIGHT_ARROW, "studio.btn.redo", parent=self)
         self.btn_zin = AppToolButton(FIF.ZOOM_IN, "studio.btn.zoom_in", parent=self)
         self.btn_zout = AppToolButton(FIF.ZOOM_OUT, "studio.btn.zoom_out", parent=self)
         self.btn_zrst = AppToolButton(FIF.FIT_PAGE, "studio.btn.zoom_reset", parent=self)
+        self.btn_help = AppToolButton(FIF.HELP, "studio.btn.shortcuts", parent=self)
 
         self.btn_pdf = AppPrimaryButton("studio.btn.export_pdf", icon=FIF.DOCUMENT, parent=self)
         self.btn_svg = AppButton("studio.btn.export_svg", parent=self)
-        self.btn_png = AppButton("studio.btn.export_png", icon=FIF.PHOTO, parent=self)
+        self.btn_png = AppButton("studio.btn.export_png", parent=self)
         self.btn_midi = AppButton("studio.btn.export_midi", parent=self)
+        self.btn_xml = AppButton("studio.btn.export_xml", parent=self)
 
         for w in (self.btn_import, self.btn_demo, self.btn_retrans, self.btn_range, self.btn_save):
             row.addWidget(w)
         row.addStretch(1)
-        for w in (self.btn_undo, self.btn_redo, self.btn_zout, self.btn_zin, self.btn_zrst):
+        for w in (
+            self.btn_meta,
+            self.btn_undo,
+            self.btn_redo,
+            self.btn_zout,
+            self.btn_zin,
+            self.btn_zrst,
+            self.btn_help,
+        ):
             row.addWidget(w)
-        for w in (self.btn_pdf, self.btn_svg, self.btn_png, self.btn_midi):
+        for w in (self.btn_pdf, self.btn_svg, self.btn_png, self.btn_midi, self.btn_xml):
             row.addWidget(w)
 
+        self._wire_action_signals()
+        return row
+
+    def _wire_action_signals(self) -> None:
         self.btn_import.clicked.connect(self.import_clicked.emit)
         self.btn_demo.clicked.connect(self.demo_clicked.emit)
         self.btn_retrans.clicked.connect(self.retranscribe_clicked.emit)
         self.btn_range.clicked.connect(self.auto_range_clicked.emit)
         self.btn_save.clicked.connect(self.save_project_clicked.emit)
+        self.btn_meta.clicked.connect(self.edit_meta_clicked.emit)
         self.btn_undo.clicked.connect(self.undo_clicked.emit)
         self.btn_redo.clicked.connect(self.redo_clicked.emit)
         self.btn_zin.clicked.connect(self.zoom_in_clicked.emit)
         self.btn_zout.clicked.connect(self.zoom_out_clicked.emit)
         self.btn_zrst.clicked.connect(self.zoom_reset_clicked.emit)
+        self.btn_help.clicked.connect(self.shortcuts_clicked.emit)
         self.btn_pdf.clicked.connect(self.export_pdf_clicked.emit)
         self.btn_svg.clicked.connect(self.export_svg_clicked.emit)
         self.btn_png.clicked.connect(self.export_png_clicked.emit)
         self.btn_midi.clicked.connect(self.export_midi_clicked.emit)
-        return row
+        self.btn_xml.clicked.connect(self.export_xml_clicked.emit)
 
     def _init_param_controls(self) -> None:
         self.sel_engine = AppSelect(
@@ -125,16 +147,17 @@ class StudioToolbar(AppCard):
             [("4/4", "4/4"), ("3/4", "3/4"), ("6/8", "6/8")], is_i18n_keys=False, parent=self
         )
         self.spin_bpm = AppDoubleSpinBox(minimum=30.0, maximum=240.0, value=78.0, parent=self)
-        self.spin_bpm.setFixedWidth(112)
+        self.spin_bpm.setFixedWidth(138)
         self.btn_tr_down = AppButton(parent=self)
         self.btn_tr_down.setText("-1")
         self.btn_tr_up = AppButton(parent=self)
         self.btn_tr_up.setText("+1")
+        self.btn_slide = AppToggleButton("studio.btn.slide_marks", parent=self)
 
     def _build_param_row(self) -> QHBoxLayout:
         self._init_param_controls()
         row = QHBoxLayout()
-        row.setSpacing(8)
+        row.setSpacing(7)
         pairs = [
             ("studio.label.engine", self.sel_engine),
             ("studio.label.harmonica", self.sel_harmonica),
@@ -150,6 +173,7 @@ class StudioToolbar(AppCard):
         row.addWidget(AppCaptionLabel(text_key="studio.label.transpose", parent=self, word_wrap=False))
         row.addWidget(self.btn_tr_down)
         row.addWidget(self.btn_tr_up)
+        row.addWidget(self.btn_slide)
         row.addStretch(1)
 
         self.sel_engine.value_changed.connect(self.engine_changed.emit)
@@ -160,4 +184,5 @@ class StudioToolbar(AppCard):
         self.spin_bpm.valueChanged.connect(self.bpm_changed.emit)
         self.btn_tr_down.clicked.connect(lambda: self.transpose_requested.emit(-1))
         self.btn_tr_up.clicked.connect(lambda: self.transpose_requested.emit(1))
+        self.btn_slide.clicked.connect(self.slide_marks_toggled.emit)
         return row

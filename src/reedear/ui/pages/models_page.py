@@ -1,4 +1,4 @@
-"""AI Model Center page managing the 3 transcription engines and mirror downloads."""
+"""AI Model Center page managing the 3 transcription engines, hardware badge, and downloads."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 
 from reedear.config import ConfigStore, MirrorChoice
+from reedear.engines.hardware import detect_hardware_status
 from reedear.engines.model_manager import MODEL_CATALOG, ModelManager, ModelWeightSpec
 from reedear.i18n import i18n, tr
 from reedear.ui.widgets import (
@@ -74,12 +75,13 @@ class _WeightRowWidget(AppCard):
 
 
 class ModelsPage(AppScrollArea):
-    """Displays the 3 selectable engine descriptions, mirror toggle, and weight downloaders."""
+    """Displays hardware acceleration badge, 3 engine descriptions, mirror toggle, and downloaders."""
 
     def __init__(self, store: ConfigStore, parent: QWidget | None = None) -> None:
         super().__init__(parent=parent)
         self.setObjectName("models_page")
         self._store = store
+        self._hw = detect_hardware_status()
         self._manager = ModelManager(
             models_dir=store.config.resolved_models_dir(),
             mirror=store.config.mirror,
@@ -93,14 +95,34 @@ class ModelsPage(AppScrollArea):
         root.setContentsMargins(28, 22, 28, 28)
         root.setSpacing(14)
 
-        root.addWidget(AppTitleLabel("models.title", parent=container))
+        hdr = QHBoxLayout()
+        hdr.addWidget(AppTitleLabel("models.title", parent=container))
+        hdr.addStretch(1)
+        self.lbl_hw = AppSectionLabel(
+            raw_text=self._hw.badge_text(i18n.locale), parent=container
+        )
+        hdr.addWidget(self.lbl_hw)
+        root.addLayout(hdr)
+        self._unsub_hw = i18n.subscribe(
+            lambda loc: self.lbl_hw.set_raw_text(self._hw.badge_text(loc))
+        )
+
         root.addWidget(AppCaptionLabel("models.subtitle", parent=container))
         root.addLayout(self._build_top_controls(container))
 
+        dl_bar = QHBoxLayout()
         self.progress = AppProgressBar(container)
         self.progress.setVisible(False)
-        root.addWidget(self.progress)
+        self.btn_cancel = AppButton("models.btn.cancel_dl", icon=FIF.CLOSE, parent=container)
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.clicked.connect(self._cancel_download)
+        dl_bar.addWidget(self.progress, stretch=1)
+        dl_bar.addWidget(self.btn_cancel)
+        root.addLayout(dl_bar)
+        self._populate_cards(root, container)
+        root.addStretch(1)
 
+    def _populate_cards(self, root: QVBoxLayout, container: QWidget) -> None:
         for title_k, desc_k in (
             ("models.card.lite.title", "models.card.lite.desc"),
             ("models.card.vocal.title", "models.card.vocal.desc"),
@@ -118,8 +140,6 @@ class ModelsPage(AppScrollArea):
             )
             self._weight_rows.append(w_row)
             root.addWidget(w_row)
-
-        root.addStretch(1)
 
     def _build_top_controls(self, parent: QWidget) -> QHBoxLayout:
         bar = QHBoxLayout()
@@ -171,25 +191,40 @@ class ModelsPage(AppScrollArea):
             return
         self.progress.setValue(1)
         self.progress.setVisible(True)
+        self.btn_cancel.setVisible(True)
         self._dl_worker = ModelDownloadWorker(self._manager, weight_id)
         self._dl_worker.progress.connect(lambda p, _: self.progress.setValue(p))
         self._dl_worker.finished_ok.connect(self._on_dl_done)
+        self._dl_worker.cancelled.connect(self._on_dl_cancelled)
         self._dl_worker.failed.connect(self._on_dl_failed)
         self._dl_worker.start()
 
+    def _cancel_download(self) -> None:
+        if self._dl_worker is not None and self._dl_worker.isRunning():
+            self._dl_worker.cancel()
+
     def _on_dl_done(self, weight_id: str) -> None:
         self.progress.setVisible(False)
+        self.btn_cancel.setVisible(False)
         self.refresh_all()
         spec = self._manager.get_spec(weight_id)
         AppToast.success(self, tr("toast.model_downloaded", name=spec.display_name))
 
+    def _on_dl_cancelled(self) -> None:
+        self.progress.setVisible(False)
+        self.btn_cancel.setVisible(False)
+        AppToast.info(self, tr("toast.transcribe_cancelled"))
+
     def _on_dl_failed(self, err: str) -> None:
         self.progress.setVisible(False)
+        self.btn_cancel.setVisible(False)
         AppToast.error(self, tr("toast.model_error", err=err))
 
     def _import_local(self, weight_id: str) -> None:
         spec = self._manager.get_spec(weight_id)
-        src = AppFileDialog.open_file(self, "models.btn.import_local", f"Model ({spec.filename} *.*)")
+        src = AppFileDialog.open_file(
+            self, "models.btn.import_local", f"Model ({spec.filename} *.*)"
+        )
         if src:
             try:
                 self._manager.import_local_file(weight_id, src)

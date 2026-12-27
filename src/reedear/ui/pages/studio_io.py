@@ -1,7 +1,8 @@
-"""Studio file I/O, score mutation, and export helpers keeping studio_page.py concise."""
+"""Studio file I/O, autosave draft, modal dialog runners, and multi-format export helpers."""
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -18,8 +19,22 @@ from reedear.models.score import ScoreDocument
 from reedear.theory.harmonica_range import transpose_score
 from reedear.theory.key_detector import refresh_score_pitches
 from reedear.theory.quantizer import quantize_to_score
-from reedear.ui.exporter import export_score_pdf, export_score_png, export_score_svg
-from reedear.ui.widgets import AppFileDialog, AppToast
+from reedear.ui.canvas import JianpuScoreView
+from reedear.ui.exporter import (
+    export_score_musicxml,
+    export_score_pdf,
+    export_score_png,
+    export_score_svg,
+)
+from reedear.ui.widgets import (
+    AppFileDialog,
+    AppHeaderMetaDialog,
+    AppLyricsDialog,
+    AppShortcutsDialog,
+    AppToast,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def apply_doc_mutation(
@@ -29,6 +44,7 @@ def apply_doc_mutation(
     key_sig: str = "",
     bpm: float = 0.0,
     transpose: int = 0,
+    slide_marks: bool | None = None,
 ) -> None:
     """Mutate musical metadata on ScoreDocument and refresh Jianpu degrees in place."""
     if harmonica:
@@ -39,6 +55,8 @@ def apply_doc_mutation(
         doc.key_signature = key_sig
     if bpm > 0.0:
         doc.bpm = bpm
+    if slide_marks is not None:
+        doc.show_chromatic_slide = slide_marks
     if transpose != 0:
         transpose_score(doc, transpose)
     else:
@@ -53,7 +71,7 @@ def requantize_from_raw(
     """Re-quantize cached raw notes when meter or Beat-1 offset changes."""
     num, den = parse_time_signature(meter_str or "4/4")
     grid = BeatGrid(doc.bpm, num, den, doc.first_downbeat_sec)
-    return quantize_to_score(
+    rebuilt = quantize_to_score(
         raw_notes,
         grid,
         doc.title,
@@ -62,6 +80,8 @@ def requantize_from_raw(
         doc.harmonica_preset,
         doc.audio_path,
     )
+    rebuilt.show_chromatic_slide = doc.show_chromatic_slide
+    return rebuilt
 
 
 def load_saved_project_bundle(
@@ -78,6 +98,23 @@ def load_saved_project_bundle(
     return doc, raw_notes, stems, orig_audio
 
 
+def save_autosave_draft(
+    store: ConfigStore,
+    doc: ScoreDocument | None,
+    raw_notes: list[RawNoteEvent],
+    stems: dict[str, list[RawNoteEvent]],
+) -> Path | None:
+    """Silently persist recovery draft to projects_dir/_autosave_draft.reedear.json."""
+    if doc is None:
+        return None
+    try:
+        draft_path = store.config.resolved_projects_dir() / "_autosave_draft.reedear.json"
+        return save_project_file(draft_path, doc, raw_notes, stems)
+    except OSError as exc:
+        logger.debug("Autosave draft skipped: %s", exc)
+        return None
+
+
 def prompt_and_save_project(
     parent: QWidget,
     store: ConfigStore,
@@ -90,10 +127,7 @@ def prompt_and_save_project(
         return False
     default = str(store.config.resolved_projects_dir() / f"{doc.title}.reedear.json")
     path = AppFileDialog.save_file(
-        parent,
-        "dialog.save_project",
-        default,
-        "ReedEar (*.reedear.json *.json)",
+        parent, "dialog.save_project", default, "ReedEar (*.reedear.json *.json)"
     )
     if not path:
         return False
@@ -104,27 +138,42 @@ def prompt_and_save_project(
     return True
 
 
-def prompt_export_format(
-    parent: QWidget,
-    doc: ScoreDocument | None,
-    fmt: str,
-) -> None:
-    """Prompt file save dialog and export ScoreDocument to pdf, svg, png, or midi."""
+def prompt_export_format(parent: QWidget, doc: ScoreDocument | None, fmt: str) -> None:
+    """Prompt file save dialog and export ScoreDocument to pdf, svg, png, midi, or xml."""
     if doc is None:
         return
-    if fmt == "pdf":
-        p = AppFileDialog.save_file(parent, "dialog.export_pdf", f"{doc.title}.pdf", "PDF (*.pdf)")
-        if p:
-            AppToast.success(parent, tr("toast.export_ok", path=str(export_score_pdf(doc, p))))
-    elif fmt == "svg":
-        p = AppFileDialog.save_file(parent, "dialog.export_svg", f"{doc.title}.svg", "SVG (*.svg)")
-        if p:
-            AppToast.success(parent, tr("toast.export_ok", path=str(export_score_svg(doc, p))))
-    elif fmt == "png":
-        p = AppFileDialog.save_file(parent, "dialog.export_png", f"{doc.title}.png", "PNG (*.png)")
-        if p:
-            AppToast.success(parent, tr("toast.export_ok", path=str(export_score_png(doc, p))))
-    elif fmt == "midi":
-        p = AppFileDialog.save_file(parent, "dialog.export_midi", f"{doc.title}.mid", "MIDI (*.mid)")
-        if p:
-            AppToast.success(parent, tr("toast.export_ok", path=str(export_score_to_midi(doc, p))))
+    specs = {
+        "pdf": ("dialog.export_pdf", f"{doc.title}.pdf", "PDF (*.pdf)", export_score_pdf),
+        "svg": ("dialog.export_svg", f"{doc.title}.svg", "SVG (*.svg)", export_score_svg),
+        "png": ("dialog.export_png", f"{doc.title}.png", "PNG (*.png)", export_score_png),
+        "midi": ("dialog.export_midi", f"{doc.title}.mid", "MIDI (*.mid)", export_score_to_midi),
+        "xml": (
+            "dialog.export_xml",
+            f"{doc.title}.musicxml",
+            "MusicXML (*.musicxml *.xml)",
+            export_score_musicxml,
+        ),
+    }
+    if entry := specs.get(fmt):
+        title_key, default_name, flt, fn = entry
+        if path := AppFileDialog.save_file(parent, title_key, default_name, flt):
+            AppToast.success(parent, tr("toast.export_ok", path=str(fn(doc, path))))
+
+
+def open_bulk_lyrics_dialog(parent: QWidget, score_view: JianpuScoreView) -> None:
+    dlg = AppLyricsDialog(parent.window())
+    if dlg.exec():
+        filled = score_view.apply_bulk_lyrics(dlg.lyrics_text())
+        AppToast.success(parent, tr("toast.lyrics_filled", count=filled))
+
+
+def open_header_meta_dialog(parent: QWidget, score_view: JianpuScoreView) -> None:
+    if (doc := score_view.document) is None:
+        return
+    dlg = AppHeaderMetaDialog(doc.title, doc.credit, parent.window())
+    if dlg.exec():
+        score_view.update_header_meta(dlg.edit_title.text(), dlg.edit_credit.text())
+
+
+def open_shortcuts_dialog(parent: QWidget) -> None:
+    AppShortcutsDialog(parent.window()).exec()

@@ -7,6 +7,7 @@ from reedear.ui.widgets.buttons import (
     AppToolButton,
 )
 from reedear.ui.widgets.containers import AppCard, AppScrollArea, AppSettingRow
+from reedear.ui.widgets.dialogs import AppHeaderMetaDialog, AppLyricsDialog, AppShortcutsDialog
 from reedear.ui.widgets.feedback import AppFileDialog, AppProgressBar, AppToast
 from reedear.ui.widgets.inputs import (
     AppDoubleSpinBox,
@@ -30,13 +31,16 @@ __all__ = [
     "AppCard",
     "AppDoubleSpinBox",
     "AppFileDialog",
+    "AppHeaderMetaDialog",
     "AppLineEdit",
+    "AppLyricsDialog",
     "AppPrimaryButton",
     "AppProgressBar",
     "AppScrollArea",
     "AppSectionLabel",
     "AppSelect",
     "AppSettingRow",
+    "AppShortcutsDialog",
     "AppSlider",
     "AppSpinBox",
     "AppSwitch",

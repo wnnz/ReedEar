@@ -95,10 +95,9 @@ def _snap_beat_offset(frac_quarters: float) -> tuple[int, bool]:
     return best_bin, False
 
 
-def _sec_to_abs_tick(sec: float, first_downbeat_sec: float, quarter_sec: float) -> tuple[int, bool]:
-    quarters = max(0.0, (sec - first_downbeat_sec) / quarter_sec)
-    whole_q = int(quarters)
-    snapped, is_tri = _snap_beat_offset(quarters - whole_q)
+def _quarters_to_abs_tick(quarters: float) -> tuple[int, bool]:
+    whole_q = int(max(0.0, quarters))
+    snapped, is_tri = _snap_beat_offset(max(0.0, quarters) - whole_q)
     return whole_q * TICKS_PER_QUARTER + snapped, is_tri
 
 
@@ -199,13 +198,17 @@ def _partition_into_bars(
 
 def _snap_events_to_ticks(
     cleaned: list[RawNoteEvent],
-    first_downbeat_sec: float,
-    quarter_sec: float,
+    beat_grid: BeatGrid,
+    pickup_shift_q: float,
 ) -> list[tuple[int, int, RawNoteEvent]]:
+    from reedear.theory.beat_warp import sec_to_warped_quarters
+
     q_events: list[tuple[int, int, RawNoteEvent]] = []
     for n in cleaned:
-        t0, _ = _sec_to_abs_tick(n.onset_sec, first_downbeat_sec, quarter_sec)
-        t1, _ = _sec_to_abs_tick(n.offset_sec, first_downbeat_sec, quarter_sec)
+        q0 = sec_to_warped_quarters(n.onset_sec, beat_grid, pickup_shift_q)
+        q1 = sec_to_warped_quarters(n.offset_sec, beat_grid, pickup_shift_q)
+        t0, _ = _quarters_to_abs_tick(q0)
+        t1, _ = _quarters_to_abs_tick(q1)
         dur = max(3, t1 - t0)
         if q_events and t0 < q_events[-1][0] + q_events[-1][1]:
             prev_t0, _, prev_n = q_events[-1]
@@ -215,6 +218,27 @@ def _snap_events_to_ticks(
                 continue
         q_events.append((t0, dur, n))
     return q_events
+
+
+def _detect_warped_bar_modulations(
+    per_bar: list[list[tuple[int, int, RawNoteEvent, bool, bool]]],
+    base_key: str,
+    window_bars: int = 4,
+) -> dict[int, str]:
+    total_bars = len(per_bar)
+    if total_bars < window_bars * 2:
+        return {}
+    synth_notes: list[RawNoteEvent] = []
+    for b_idx, bar_evs in enumerate(per_bar):
+        for st, dur, raw, _, _ in bar_evs:
+            synth_notes.append(
+                RawNoteEvent(
+                    pitch_midi=raw.pitch_midi,
+                    onset_sec=b_idx + st / 48.0,
+                    offset_sec=b_idx + (st + dur) / 48.0,
+                )
+            )
+    return detect_section_modulations(synth_notes, 1.0, total_bars, base_key, window_bars=window_bars)
 
 
 def quantize_to_score(
@@ -227,20 +251,21 @@ def quantize_to_score(
     audio_path: str = "",
 ) -> ScoreDocument:
     """Convert raw notes and BeatGrid into a normalized, bar-aligned ScoreDocument."""
+    from reedear.theory.beat_warp import compute_pickup_shift_quarters
+
     cleaned = clean_raw_notes(raw_notes)
     bpm = max(30.0, min(260.0, beat_grid.bpm))
     bar_ticks = bar_total_ticks(beat_grid.beats_per_bar, beat_grid.beat_unit)
-    base_key = key_override or detect_global_key(cleaned)
-
-    q_events = _snap_events_to_ticks(cleaned, beat_grid.first_downbeat_sec, 60.0 / bpm)
+    pickup_q = compute_pickup_shift_quarters(cleaned, beat_grid)
+    q_events = _snap_events_to_ticks(cleaned, beat_grid, pickup_q)
     max_tick = max((t0 + dur for t0, dur, _ in q_events), default=bar_ticks)
     total_bars = max(1, (max_tick + bar_ticks - 1) // bar_ticks)
-    modulations = (
-        {}
-        if key_override
-        else detect_section_modulations(cleaned, beat_grid.bar_duration_sec, total_bars, base_key)
-    )
     per_bar = _partition_into_bars(q_events, bar_ticks, total_bars)
+
+    # Estimate base key from opening section when song has multiple sections
+    opening_notes = [ev[2] for bar_evs in per_bar[:8] for ev in bar_evs] or cleaned
+    base_key = key_override or detect_global_key(opening_notes)
+    modulations = {} if key_override else _detect_warped_bar_modulations(per_bar, base_key)
 
     measures: list[Measure] = []
     active_key = base_key
@@ -252,6 +277,7 @@ def quantize_to_score(
         measures.append(
             Measure(number=b_idx + 1, total_ticks=bar_ticks, key_change=key_chg, notes=m_notes)
         )
+    eff_downbeat = max(0.0, beat_grid.first_downbeat_sec - pickup_q * (60.0 / bpm))
 
     return ScoreDocument(
         title=title,
@@ -260,7 +286,7 @@ def quantize_to_score(
         beats_per_bar=beat_grid.beats_per_bar,
         beat_unit=beat_grid.beat_unit,
         bpm=round(bpm, 1),
-        first_downbeat_sec=beat_grid.first_downbeat_sec,
+        first_downbeat_sec=round(eff_downbeat, 3),
         harmonica_preset=harmonica_preset,
         audio_path=audio_path,
         measures=measures,

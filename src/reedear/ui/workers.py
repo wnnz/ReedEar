@@ -11,6 +11,7 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 from reedear.audio.synth import synthesize_score_audio
+from reedear.engines.chunking import CancelToken, TranscriptionCancelledError
 from reedear.engines.model_manager import ModelManager
 from reedear.engines.registry import transcribe_media_file
 from reedear.models.raw import RawTranscriptionResult, TranscribeOptions
@@ -64,6 +65,7 @@ class TranscribeWorker(_ManagedWorker):
 
     progress = Signal(int, str)
     finished_ok = Signal(object)
+    cancelled = Signal()
     failed = Signal(str)
 
     def __init__(
@@ -84,6 +86,10 @@ class TranscribeWorker(_ManagedWorker):
         self._harmonica = harmonica_preset
         self._auto_fold = auto_fold
         self._sf2 = soundfont_path
+        self.cancel_token = CancelToken()
+
+    def cancel(self) -> None:
+        self.cancel_token.cancel()
 
     def _report(self, frac: float, msg: str) -> None:
         self.progress.emit(int(max(0.0, min(1.0, frac)) * 100), msg)
@@ -95,7 +101,9 @@ class TranscribeWorker(_ManagedWorker):
                 self._options,
                 self._models_dir,
                 progress_cb=self._report,
+                cancel_token=self.cancel_token,
             )
+            self.cancel_token.check()
             doc = quantize_to_score(
                 res.notes,
                 res.beat_grid,
@@ -122,6 +130,8 @@ class TranscribeWorker(_ManagedWorker):
                     sr=sr,
                 )
             )
+        except TranscriptionCancelledError:
+            self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
 
@@ -158,23 +168,31 @@ class SynthRefreshWorker(_ManagedWorker):
 
 
 class ModelDownloadWorker(_ManagedWorker):
-    """Streams model weight file asynchronously with live percentage updates."""
+    """Streams model weight file asynchronously with live percentage and cancel support."""
 
     progress = Signal(int, str)
     finished_ok = Signal(str)
+    cancelled = Signal()
     failed = Signal(str)
 
     def __init__(self, manager: ModelManager, weight_id: str) -> None:
         super().__init__()
         self._manager = manager
         self._weight_id = weight_id
+        self.cancel_token = CancelToken()
+
+    def cancel(self) -> None:
+        self.cancel_token.cancel()
 
     def run(self) -> None:
         try:
             self._manager.download_weight(
                 self._weight_id,
                 progress_cb=lambda f, m: self.progress.emit(int(f * 100), m),
+                cancel_token=self.cancel_token,
             )
             self.finished_ok.emit(self._weight_id)
+        except TranscriptionCancelledError:
+            self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))

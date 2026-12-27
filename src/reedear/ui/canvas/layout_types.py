@@ -23,6 +23,7 @@ class GlyphLayout:
     is_tied_target: bool = False
     is_triplet: bool = False
     out_of_range: bool = False
+    requires_slide: bool = False
     lyric: str = ""
     beam_bottom_y: float = 0.0
 
@@ -47,6 +48,15 @@ class TieBracket:
 
 
 @dataclass
+class TripletBracket:
+    """Arched top bracket with '3' marking a triplet beat group."""
+
+    x1: float
+    x2: float
+    y_top: float
+
+
+@dataclass
 class MeasureBox:
     """Bounding box and tick-interpolation span of a single measure."""
 
@@ -57,6 +67,7 @@ class MeasureBox:
     y_top: float
     y_bottom: float
     key_change: str | None = None
+    is_final_bar: bool = False
 
 
 @dataclass
@@ -70,6 +81,7 @@ class RowBox:
     glyphs: list[GlyphLayout] = field(default_factory=list)
     beams: list[BeamLine] = field(default_factory=list)
     ties: list[TieBracket] = field(default_factory=list)
+    triplets: list[TripletBracket] = field(default_factory=list)
 
 
 @dataclass

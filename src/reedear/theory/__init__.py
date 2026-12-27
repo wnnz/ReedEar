@@ -25,6 +25,15 @@ from reedear.theory.melody_skyline import (
     merge_lead_and_accompaniment,
 )
 from reedear.theory.quantizer import clean_raw_notes, quantize_to_score
+from reedear.theory.score_editor import (
+    fill_bulk_lyrics,
+    merge_with_next_note,
+    parse_lrc_lines,
+    set_notes_degree,
+    split_note_in_half,
+    toggle_tie_to_next,
+    tokenize_lyrics_text,
+)
 
 __all__ = [
     "HARMONICA_SPECS",
@@ -39,12 +48,19 @@ __all__ = [
     "detect_section_modulations",
     "diagnose_and_mark_range",
     "extract_skyline_melody",
+    "fill_bulk_lyrics",
     "get_harmonica_spec",
     "key_to_pitch_class",
     "merge_lead_and_accompaniment",
+    "merge_with_next_note",
     "midi_to_jianpu",
+    "parse_lrc_lines",
     "pitch_class_to_key",
     "quantize_to_score",
     "refresh_score_pitches",
+    "set_notes_degree",
+    "split_note_in_half",
+    "toggle_tie_to_next",
+    "tokenize_lyrics_text",
     "transpose_score",
 ]

@@ -1,7 +1,8 @@
-"""Local model weight registry, mirror-aware downloader (HuggingFace / hf-mirror), and importer."""
+"""Local model weight registry, HTTP Range resumable downloader, SHA256 verifier, and importer."""
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from reedear.config import MirrorChoice
+from reedear.engines.chunking import CancelToken
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class ModelWeightSpec:
     hf_repo: str
     hf_path: str
     approx_size_label: str
+    sha256: str = ""
 
 
 MODEL_CATALOG: tuple[ModelWeightSpec, ...] = (
@@ -65,8 +68,17 @@ MODEL_CATALOG: tuple[ModelWeightSpec, ...] = (
 )
 
 
+def compute_file_sha256(file_path: Path) -> str:
+    """Compute hex SHA256 digest of a file in 128KB chunks."""
+    digest = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        while chunk := fh.read(131072):
+            digest.update(chunk)
+    return digest.hexdigest().lower()
+
+
 class ModelManager:
-    """Manages local model directory, download mirrors, and weight presence checks."""
+    """Manages local model directory, download mirrors, Range resume, and SHA256 checks."""
 
     def __init__(self, models_dir: Path, mirror: MirrorChoice = "hf_mirror") -> None:
         self.models_dir = models_dir
@@ -74,8 +86,7 @@ class ModelManager:
         self.mirror: MirrorChoice = mirror
 
     def weight_path(self, weight_id: str) -> Path:
-        spec = self.get_spec(weight_id)
-        return self.models_dir / spec.filename
+        return self.models_dir / self.get_spec(weight_id).filename
 
     def get_spec(self, weight_id: str) -> ModelWeightSpec:
         for spec in MODEL_CATALOG:
@@ -84,29 +95,67 @@ class ModelManager:
         raise KeyError(f"Unknown model weight id: {weight_id}")
 
     def is_ready(self, weight_id: str) -> bool:
-        path = self.weight_path(weight_id)
-        return path.exists() and path.stat().st_size > 128
+        spec = self.get_spec(weight_id)
+        path = self.models_dir / spec.filename
+        if not path.exists() or path.stat().st_size <= 128:
+            return False
+        if spec.sha256:
+            return compute_file_sha256(path) == spec.sha256.lower()
+        return True
 
     def formatted_local_size(self, weight_id: str) -> str:
         path = self.weight_path(weight_id)
         if not path.exists():
             return self.get_spec(weight_id).approx_size_label
         mb = path.stat().st_size / (1024.0 * 1024.0)
-        if mb < 1.0:
-            return f"{path.stat().st_size / 1024.0:.1f} KB"
-        return f"{mb:.1f} MB"
+        return f"{path.stat().st_size / 1024.0:.1f} KB" if mb < 1.0 else f"{mb:.1f} MB"
 
     def build_download_url(self, spec: ModelWeightSpec, mirror: MirrorChoice | None = None) -> str:
         active = mirror or self.mirror
         host = "https://hf-mirror.com" if active == "hf_mirror" else "https://huggingface.co"
         return f"{host}/{spec.hf_repo}/resolve/main/{spec.hf_path}"
 
+    def _stream_single_endpoint(
+        self,
+        url: str,
+        part: Path,
+        spec: ModelWeightSpec,
+        progress_cb: Callable[[float, str], None] | None,
+        tok: CancelToken,
+    ) -> None:
+        existing = part.stat().st_size if part.exists() else 0
+        headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
+        with (
+            httpx.Client(follow_redirects=True, timeout=60.0) as client,
+            client.stream("GET", url, headers=headers) as resp,
+        ):
+            if resp.status_code == 416 and existing > 0:
+                return
+            resp.raise_for_status()
+            resumed = resp.status_code == 206 and existing > 0
+            mode = "ab" if resumed else "wb"
+            received = existing if resumed else 0
+            content_len = int(resp.headers.get("Content-Length", "0"))
+            total = (existing + content_len) if (resumed and content_len > 0) else content_len
+            with part.open(mode) as fh:
+                for chunk in resp.iter_bytes(chunk_size=65536):
+                    tok.check()
+                    fh.write(chunk)
+                    received += len(chunk)
+                    if progress_cb and total > 0:
+                        progress_cb(
+                            min(0.99, received / total),
+                            f"{spec.display_name} ({received // 1024} KB)",
+                        )
+
     def download_weight(
         self,
         weight_id: str,
         progress_cb: Callable[[float, str], None] | None = None,
+        cancel_token: CancelToken | None = None,
     ) -> Path:
-        """Stream weight file with automatic fallback from primary endpoint to backup."""
+        """Stream weight with HTTP Range resume, mirror fallback, and optional SHA256 check."""
+        tok = cancel_token or CancelToken()
         spec = self.get_spec(weight_id)
         target = self.weight_path(weight_id)
         part = target.with_suffix(target.suffix + ".part")
@@ -118,38 +167,28 @@ class ModelManager:
         last_err: Exception | None = None
 
         for endpoint in mirrors:
+            tok.check()
             url = self.build_download_url(spec, endpoint)
             try:
-                with (
-                    httpx.Client(follow_redirects=True, timeout=60.0) as client,
-                    client.stream("GET", url) as resp,
-                ):
-                    resp.raise_for_status()
-                    total = int(resp.headers.get("Content-Length", "0"))
-                    received = 0
-                    with part.open("wb") as fh:
-                        for chunk in resp.iter_bytes(chunk_size=65536):
-                            fh.write(chunk)
-                            received += len(chunk)
-                            if progress_cb and total > 0:
-                                progress_cb(
-                                    min(0.99, received / total),
-                                    f"{spec.display_name} ({received // 1024} KB)",
-                                )
+                self._stream_single_endpoint(url, part, spec, progress_cb, tok)
+                if spec.sha256 and compute_file_sha256(part) != spec.sha256.lower():
+                    part.unlink(missing_ok=True)
+                    raise ValueError(f"SHA256 mismatch for {spec.filename}")
                 part.replace(target)
                 if progress_cb:
                     progress_cb(1.0, spec.display_name)
                 return target
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 last_err = exc
-                if part.exists():
-                    part.unlink(missing_ok=True)
         raise RuntimeError(f"Failed to download {spec.display_name}: {last_err}")
 
     def import_local_file(self, weight_id: str, source_file: str | Path) -> Path:
         src = Path(source_file)
         if not src.exists():
             raise FileNotFoundError(f"Source file does not exist: {src}")
+        spec = self.get_spec(weight_id)
+        if spec.sha256 and compute_file_sha256(src) != spec.sha256.lower():
+            raise ValueError(f"SHA256 checksum mismatch for {src.name}")
         dst = self.weight_path(weight_id)
         shutil.copy2(src, dst)
         return dst

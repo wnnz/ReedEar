@@ -13,6 +13,7 @@ from reedear.ui.widgets import (
     AppPrimaryButton,
     AppSelect,
     AppSlider,
+    AppToggleButton,
 )
 
 
@@ -22,11 +23,13 @@ def _fmt_mmss(sec: float) -> str:
 
 
 class TransportBar(AppCard):
-    """Controls play/pause/stop, seek slider, original/harmonica mix volumes, and speed."""
+    """Controls play/pause/stop, seek, AB loop, metronome, dual volumes, and pitch-locked speed."""
 
     play_toggled = Signal()
     stop_clicked = Signal()
     seek_changed = Signal(float)
+    ab_loop_toggled = Signal(bool)
+    metronome_toggled = Signal(bool)
     orig_volume_changed = Signal(float)
     synth_volume_changed = Signal(float)
     speed_changed = Signal(float)
@@ -38,44 +41,61 @@ class TransportBar(AppCard):
 
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 8, 14, 8)
-        row.setSpacing(10)
+        row.setSpacing(8)
 
         self.btn_play = AppPrimaryButton("transport.play", icon=FIF.PLAY, parent=self)
         self.btn_stop = AppButton("transport.stop", icon=FIF.CLOSE, parent=self)
-        self.lbl_time = AppCaptionLabel(raw_text="00:00 / 00:00", parent=self)
+        self.lbl_time = AppCaptionLabel(raw_text="00:00 / 00:00", parent=self, word_wrap=False)
 
         self.slider_seek = AppSlider(0, 1000, 0, parent=self)
-        self.slider_seek.setMinimumWidth(180)
+        self.slider_seek.setMinimumWidth(140)
 
-        self.lbl_orig = AppCaptionLabel(text_key="transport.orig_vol", parent=self)
+        self.btn_ab = AppToggleButton("transport.ab_loop", icon=FIF.SYNC, parent=self)
+        self.btn_metro = AppToggleButton("transport.metronome", parent=self)
+
+        self.lbl_orig = AppCaptionLabel(text_key="transport.orig_vol", parent=self, word_wrap=False)
         self.slider_orig = AppSlider(0, 120, 70, parent=self)
-        self.slider_orig.setFixedWidth(90)
+        self.slider_orig.setFixedWidth(82)
 
-        self.lbl_synth = AppCaptionLabel(text_key="transport.synth_vol", parent=self)
+        self.lbl_synth = AppCaptionLabel(text_key="transport.synth_vol", parent=self, word_wrap=False)
         self.slider_synth = AppSlider(0, 120, 90, parent=self)
-        self.slider_synth.setFixedWidth(90)
+        self.slider_synth.setFixedWidth(82)
 
-        self.lbl_speed = AppCaptionLabel(text_key="transport.speed", parent=self)
+        self.lbl_speed = AppCaptionLabel(text_key="transport.speed", parent=self, word_wrap=False)
         self.sel_speed = AppSelect(
-            [("0.5", "0.5x"), ("0.75", "0.75x"), ("1.0", "1.0x"), ("1.25", "1.25x")],
+            [
+                ("0.5", "0.5x"),
+                ("0.75", "0.75x"),
+                ("1.0", "1.0x"),
+                ("1.25", "1.25x"),
+                ("1.5", "1.5x"),
+            ],
             is_i18n_keys=False,
             parent=self,
         )
         self.sel_speed.set_value("1.0")
 
-        row.addWidget(self.btn_play)
-        row.addWidget(self.btn_stop)
-        row.addWidget(self.lbl_time)
+        for w in (self.btn_play, self.btn_stop, self.lbl_time):
+            row.addWidget(w)
         row.addWidget(self.slider_seek, stretch=1)
-        row.addWidget(self.lbl_orig)
-        row.addWidget(self.slider_orig)
-        row.addWidget(self.lbl_synth)
-        row.addWidget(self.slider_synth)
-        row.addWidget(self.lbl_speed)
-        row.addWidget(self.sel_speed)
+        for w in (
+            self.btn_ab,
+            self.btn_metro,
+            self.lbl_orig,
+            self.slider_orig,
+            self.lbl_synth,
+            self.slider_synth,
+            self.lbl_speed,
+            self.sel_speed,
+        ):
+            row.addWidget(w)
+        self._wire_signals()
 
+    def _wire_signals(self) -> None:
         self.btn_play.clicked.connect(self.play_toggled.emit)
         self.btn_stop.clicked.connect(self.stop_clicked.emit)
+        self.btn_ab.clicked.connect(self.ab_loop_toggled.emit)
+        self.btn_metro.clicked.connect(self.metronome_toggled.emit)
         self.slider_seek.sliderPressed.connect(self._on_seek_press)
         self.slider_seek.sliderReleased.connect(self._on_seek_release)
         self.slider_orig.valueChanged.connect(lambda v: self.orig_volume_changed.emit(v / 100.0))
@@ -85,6 +105,15 @@ class TransportBar(AppCard):
     def set_playing_state(self, is_playing: bool) -> None:
         self.btn_play.set_text_key("transport.pause" if is_playing else "transport.play")
         self.btn_play.setIcon(FIF.PAUSE if is_playing else FIF.PLAY)
+
+    def set_ab_loop_badge(self, active: bool, start_bar: int = 0, end_bar: int = 0) -> None:
+        self.btn_ab.blockSignals(True)
+        self.btn_ab.setChecked(active)
+        self.btn_ab.blockSignals(False)
+        if active and start_bar > 0:
+            self.btn_ab.setText(f"AB: {start_bar}–{end_bar}")
+        else:
+            self.btn_ab._refresh_i18n("")
 
     def update_position(self, current_sec: float, duration_sec: float) -> None:
         self._duration = max(0.0, duration_sec)

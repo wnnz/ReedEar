@@ -9,9 +9,15 @@ from PySide6.QtGui import QColor, QImage, QPageLayout, QPageSize, QPainter, QPdf
 from PySide6.QtSvg import QSvgGenerator
 
 from reedear.models.score import ScoreDocument
+from reedear.theory.musicxml_exporter import write_score_musicxml
 from reedear.ui.canvas.layout_engine import PAGE_HEIGHT, PAGE_WIDTH, compute_score_layout
 from reedear.ui.canvas.painter import paint_score_page
 from reedear.ui.theme.tokens import PRINT_PALETTE
+
+
+def export_score_musicxml(doc: ScoreDocument, out_path: str | Path) -> Path:
+    """Export ScoreDocument to MusicXML 4.0 (.musicxml) for MuseScore / Finale / Dorico."""
+    return write_score_musicxml(doc, out_path)
 
 
 def export_score_pdf(doc: ScoreDocument, out_path: str | Path) -> Path:

@@ -9,16 +9,13 @@ from reedear.i18n import tr
 from reedear.models.score import ScoreDocument
 from reedear.ui.canvas.layout_engine import MARGIN_X
 from reedear.ui.canvas.layout_types import GlyphLayout, PageBox, RowBox, TieBracket
+from reedear.ui.canvas.painter_marks import (
+    draw_chromatic_slide_mark,
+    draw_row_barlines_and_badges,
+    draw_triplet_brackets,
+    make_score_font,
+)
 from reedear.ui.theme.tokens import CanvasPalette
-
-_CJK_FONTS = "Noto Sans CJK SC, Microsoft YaHei UI, PingFang SC, SimHei, sans-serif"
-
-
-def _make_font(size_pt: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
-    font = QFont(_CJK_FONTS)
-    font.setPointSizeF(size_pt)
-    font.setWeight(weight)
-    return font
 
 
 def _draw_page_header(
@@ -29,7 +26,7 @@ def _draw_page_header(
 ) -> None:
     w = page.width
     painter.setPen(QColor(palette.primary_ink))
-    painter.setFont(_make_font(20.0, QFont.Weight.DemiBold))
+    painter.setFont(make_score_font(20.0, QFont.Weight.DemiBold))
     painter.drawText(
         QRectF(MARGIN_X, 42.0, w - 2 * MARGIN_X, 34.0),
         Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
@@ -37,47 +34,49 @@ def _draw_page_header(
     )
 
     painter.setPen(QColor(palette.secondary_ink))
-    painter.setFont(_make_font(11.0, QFont.Weight.Normal))
+    painter.setFont(make_score_font(11.0, QFont.Weight.Normal))
     painter.drawText(
         QRectF(MARGIN_X, 78.0, w - 2 * MARGIN_X, 22.0),
         Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
         tr("score.selected_key", key=doc.display_key),
     )
 
-    # Top-left: 1=X  stacked time-signature  ♩=BPM
     meta_y = 114.0
     painter.setPen(QColor(palette.primary_ink))
-    painter.setFont(_make_font(12.0, QFont.Weight.Medium))
-    key_txt = f"1={doc.display_key}"
-    painter.drawText(QRectF(MARGIN_X, meta_y, 56.0, 26.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, key_txt)
+    painter.setFont(make_score_font(12.0, QFont.Weight.Medium))
+    painter.drawText(
+        QRectF(MARGIN_X, meta_y, 56.0, 26.0),
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        f"1={doc.display_key}",
+    )
 
     ts_x = MARGIN_X + 46.0
-    painter.setFont(_make_font(9.5, QFont.Weight.Bold))
-    painter.drawText(QRectF(ts_x, meta_y - 2.0, 18.0, 14.0), Qt.AlignmentFlag.AlignCenter, str(doc.beats_per_bar))
+    painter.setFont(make_score_font(9.5, QFont.Weight.Bold))
+    painter.drawText(
+        QRectF(ts_x, meta_y - 2.0, 18.0, 14.0), Qt.AlignmentFlag.AlignCenter, str(doc.beats_per_bar)
+    )
     painter.drawLine(QPointF(ts_x + 3.0, meta_y + 13.0), QPointF(ts_x + 15.0, meta_y + 13.0))
-    painter.drawText(QRectF(ts_x, meta_y + 13.0, 18.0, 14.0), Qt.AlignmentFlag.AlignCenter, str(doc.beat_unit))
+    painter.drawText(
+        QRectF(ts_x, meta_y + 13.0, 18.0, 14.0), Qt.AlignmentFlag.AlignCenter, str(doc.beat_unit)
+    )
 
-    painter.setFont(_make_font(11.5, QFont.Weight.Medium))
-    bpm_int = round(doc.bpm)
+    painter.setFont(make_score_font(11.5, QFont.Weight.Medium))
     painter.drawText(
         QRectF(ts_x + 26.0, meta_y, 90.0, 26.0),
         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        f"♩={bpm_int}",
+        f"♩={round(doc.bpm)}",
     )
 
-    # Top-right credit
     painter.setPen(QColor(palette.secondary_ink))
-    painter.setFont(_make_font(9.5, QFont.Weight.Normal))
-    credit = doc.credit or tr("score.credit")
+    painter.setFont(make_score_font(9.5, QFont.Weight.Normal))
     painter.drawText(
         QRectF(w - MARGIN_X - 240.0, meta_y, 240.0, 26.0),
         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-        credit,
+        doc.credit or tr("score.credit"),
     )
 
 
 def _draw_flat_top_tie(painter: QPainter, tie: TieBracket, color: QColor) -> None:
-    """Draw smooth flat-top rounded tie bracket matching modern Chinese digital Jianpu."""
     span = max(8.0, tie.x2 - tie.x1)
     r = min(7.0, span * 0.25)
     path = QPainterPath()
@@ -111,10 +110,10 @@ def _draw_glyph_dots_and_lyric(
 
     if g.lyric:
         painter.setPen(QColor(palette.lyric_ink))
-        painter.setFont(_make_font(10.5, QFont.Weight.Normal))
+        painter.setFont(make_score_font(10.5, QFont.Weight.Normal))
         lyric_y = max(g.y_baseline + 18.0, g.beam_bottom_y + (12.0 if g.octave_shift < 0 else 4.0))
         painter.drawText(
-            QRectF(g.x_center - 18.0, lyric_y, 36.0, 18.0),
+            QRectF(g.x_center - 20.0, lyric_y, 40.0, 18.0),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
             g.lyric,
         )
@@ -122,6 +121,7 @@ def _draw_glyph_dots_and_lyric(
 
 def _draw_glyph(
     painter: QPainter,
+    doc: ScoreDocument,
     g: GlyphLayout,
     palette: CanvasPalette,
     is_selected: bool,
@@ -141,14 +141,14 @@ def _draw_glyph(
         ink = QColor(palette.primary_ink)
 
     painter.setPen(ink)
-    painter.setFont(_make_font(15.5, QFont.Weight.Bold))
+    painter.setFont(make_score_font(15.5, QFont.Weight.Bold))
     painter.drawText(
         QRectF(g.x_center - 12.0, g.y_baseline - 19.0, 24.0, 24.0),
         Qt.AlignmentFlag.AlignCenter,
         g.text,
     )
     if g.accidental:
-        painter.setFont(_make_font(9.5, QFont.Weight.Bold))
+        painter.setFont(make_score_font(9.5, QFont.Weight.Bold))
         painter.drawText(
             QRectF(g.x_center - 17.5, g.y_baseline - 20.0, 12.0, 14.0),
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
@@ -158,11 +158,13 @@ def _draw_glyph(
         painter.setBrush(ink)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(g.x_center + 9.2, g.y_baseline - 6.5), 1.8, 1.8)
+    draw_chromatic_slide_mark(painter, g, doc, palette)
     _draw_glyph_dots_and_lyric(painter, g, ink, palette)
 
 
 def _draw_row(
     painter: QPainter,
+    doc: ScoreDocument,
     row: RowBox,
     palette: CanvasPalette,
     selected_ids: set[str],
@@ -170,38 +172,19 @@ def _draw_row(
 ) -> None:
     if not row.measures:
         return
-    # Barlines '|' aligned vertically across 4 columns
-    bar_pen = QPen(QColor(palette.barline_ink), 1.45)
-    painter.setPen(bar_pen)
-    b_top = row.y_baseline - 17.5
-    b_bot = row.y_baseline + 7.5
-    painter.drawLine(QPointF(row.measures[0].x_left, b_top), QPointF(row.measures[0].x_left, b_bot))
-    for mbox in row.measures:
-        painter.drawLine(QPointF(mbox.x_right, b_top), QPointF(mbox.x_right, b_bot))
-        if mbox.key_change:
-            painter.setPen(QColor(palette.accent))
-            painter.setFont(_make_font(9.0, QFont.Weight.DemiBold))
-            painter.drawText(
-                QRectF(mbox.x_left + 2.0, b_top - 16.0, 64.0, 14.0),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                f"1={mbox.key_change}",
-            )
-            painter.setPen(bar_pen)
+    draw_row_barlines_and_badges(painter, row, palette)
 
-    # Underline beams
-    beam_pen = QPen(QColor(palette.primary_ink), 1.55)
-    painter.setPen(beam_pen)
+    painter.setPen(QPen(QColor(palette.primary_ink), 1.55))
     for bm in row.beams:
         painter.drawLine(QPointF(bm.x1, bm.y), QPointF(bm.x2, bm.y))
 
-    # Ties
-    tie_color = QColor(palette.slur_ink)
+    slur_color = QColor(palette.slur_ink)
     for tie in row.ties:
-        _draw_flat_top_tie(painter, tie, tie_color)
+        _draw_flat_top_tie(painter, tie, slur_color)
+    draw_triplet_brackets(painter, row.triplets, slur_color)
 
-    # Glyphs, dots, and optional lyrics
     for g in row.glyphs:
-        _draw_glyph(painter, g, palette, g.note_id in selected_ids, show_range_warn)
+        _draw_glyph(painter, doc, g, palette, g.note_id in selected_ids, show_range_warn)
 
 
 def paint_score_page(
@@ -217,7 +200,6 @@ def paint_score_page(
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-
     painter.fillRect(QRectF(0.0, 0.0, page.width, page.height), QColor(palette.paper_bg))
 
     if page.has_header:
@@ -225,11 +207,11 @@ def paint_score_page(
 
     sel = selected_ids or set()
     for row in page.rows:
-        _draw_row(painter, row, palette, sel, show_range_warn)
+        _draw_row(painter, doc, row, palette, sel, show_range_warn)
 
     if total_pages > 1:
         painter.setPen(QColor(palette.secondary_ink))
-        painter.setFont(_make_font(9.0))
+        painter.setFont(make_score_font(9.0))
         painter.drawText(
             QRectF(0.0, page.height - 42.0, page.width, 20.0),
             Qt.AlignmentFlag.AlignCenter,
