@@ -1,0 +1,33 @@
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# ReedEar local models, caches & user exports
+models/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.sf2
+*.sf3
+.reedear_cache/
+output/
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
