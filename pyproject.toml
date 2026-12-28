@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "reedear"
+version = "0.1.0"
+description = "听簧 (ReedEar) — 本地开源音频转口琴纯数字简谱桌面工作台"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.12,<3.13"
+authors = [
+    { name = "ReedEar Contributors" },
+]
+dependencies = [
+    "PySide6>=6.7.0",
+    "PySide6-Fluent-Widgets>=1.7.0",
+    "pyqtgraph>=0.13.7",
+    "numpy>=1.26.4",
+    "scipy>=1.13.0",
+    "soundfile>=0.12.1",
+    "sounddevice>=0.4.7",
+    "librosa>=0.10.2.post1",
+    "symusic>=0.5.0",
+    "onnxruntime-directml>=1.19.0; sys_platform == 'win32'",
+    "onnxruntime>=1.19.0; sys_platform != 'win32'",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+ai = [
+    "torch>=2.5.0",
+    "torchaudio>=2.5.0",
+    "audio-separator>=0.28.0",
+    "torchfcpe>=0.0.4",
+    "faster-whisper>=1.1.0",
+    "huggingface-hub>=0.26.0",
+    "piano-transcription-inference>=0.0.5",
+]
+sf2 = [
+    "pyfluidsynth>=1.3.4",
+]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+]
+packaging = [
+    "pyinstaller>=6.10.0",
+]
+
+[project.scripts]
+reedear = "reedear.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reedear"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.uv]
+link-mode = "copy"
