@@ -15,7 +15,7 @@ dist/
 .mypy_cache/
 
 # ReedEar local models, caches & user exports
-models/
+/models/
 *.pt
 *.pth
 *.ckpt

@@ -57,16 +57,17 @@ def render_metronome_track(
     up_wave = (0.36 * np.sin(2.0 * np.pi * 880.0 * t)) * np.exp(-t * 115.0)
 
     mono = np.zeros(total_samples, dtype=np.float32)
-    cur_sec = max(0.0, first_downbeat_sec)
+    cur_sec = float(first_downbeat_sec)
     beat_idx = 0
     max_sec = total_samples / float(sr)
 
     while cur_sec < max_sec:
-        s0 = int(cur_sec * sr)
-        s1 = min(total_samples, s0 + click_dur)
-        if s1 > s0:
-            clip = down_wave if (beat_idx % bpb == 0) else up_wave
-            mono[s0:s1] += clip[: s1 - s0].astype(np.float32)
+        if cur_sec >= 0.0:
+            s0 = int(cur_sec * sr)
+            s1 = min(total_samples, s0 + click_dur)
+            if s1 > s0:
+                clip = down_wave if (beat_idx % bpb == 0) else up_wave
+                mono[s0:s1] += clip[: s1 - s0].astype(np.float32)
         cur_sec += beat_sec
         beat_idx += 1
 

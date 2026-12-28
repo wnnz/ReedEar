@@ -9,7 +9,15 @@ from typing import Literal
 
 ThemeChoice = Literal["light", "dark", "auto"]
 LocaleChoice = Literal["zh_CN", "en_US"]
-EngineChoice = Literal["lite_onnx", "vocal_pop", "anime_bgm"]
+EngineChoice = Literal[
+    "bytedance_piano",
+    "lite_onnx",
+    "builtin_pyin",
+    "rmvpe_solo",
+    "vocal_pop",
+    "anime_bgm",
+    "cqt_skyline",
+]
 HarmonicaChoice = Literal[
     "chromatic_12",
     "chromatic_14",
@@ -17,8 +25,19 @@ HarmonicaChoice = Literal[
     "tremolo_24",
     "diatonic_10",
 ]
+MidiInstrumentChoice = Literal[
+    "harmonica",
+    "piano",
+    "violin",
+    "flute",
+    "ocarina",
+    "accordion",
+    "acoustic_guitar",
+    "music_box",
+]
 NotationChoice = Literal["movable_do", "fixed_c"]
 MirrorChoice = Literal["hf_mirror", "huggingface"]
+ComputeDeviceChoice = Literal["auto", "cpu"]
 
 
 def default_app_home() -> Path:
@@ -35,12 +54,16 @@ class AppConfig:
     accent_hex: str = "#2563EB"
     default_engine: EngineChoice = "lite_onnx"
     default_harmonica: HarmonicaChoice = "chromatic_12"
+    midi_instrument: MidiInstrumentChoice = "harmonica"
     notation_mode: NotationChoice = "movable_do"
     mirror: MirrorChoice = "hf_mirror"
+    compute_device: ComputeDeviceChoice = "auto"
     auto_fold_octaves: bool = True
     extract_lyrics: bool = True
     soundfont_path: str = ""
     models_dir: str = ""
+    projects_dir: str = ""
+    last_project_path: str = ""
     recent_projects: list[str] = field(default_factory=list)
 
     def resolved_models_dir(self) -> Path:
@@ -49,12 +72,13 @@ class AppConfig:
         return path
 
     def resolved_projects_dir(self) -> Path:
-        path = default_app_home() / "projects"
+        path = Path(self.projects_dir) if self.projects_dir else default_app_home() / "projects"
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def add_recent_project(self, file_path: str, max_items: int = 20) -> None:
+    def add_recent_project(self, file_path: str, max_items: int = 30) -> None:
         normalized = str(Path(file_path).resolve())
+        self.last_project_path = normalized
         self.recent_projects = [
             normalized,
             *[p for p in self.recent_projects if p != normalized],

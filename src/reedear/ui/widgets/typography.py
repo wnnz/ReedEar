@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget
 from qfluentwidgets import BodyLabel, CaptionLabel, StrongBodyLabel, SubtitleLabel
 
 from reedear.i18n import i18n
@@ -79,7 +79,7 @@ class AppBodyLabel(BodyLabel, _I18nLabelMixin):
 
 
 class AppCaptionLabel(CaptionLabel, _I18nLabelMixin):
-    """Secondary muted caption label."""
+    """Secondary muted caption label supporting flexible horizontal shrinking when requested."""
 
     def __init__(
         self,
@@ -87,8 +87,15 @@ class AppCaptionLabel(CaptionLabel, _I18nLabelMixin):
         raw_text: str = "",
         parent: QWidget | None = None,
         word_wrap: bool = True,
+        shrinkable: bool = False,
         **fmt_kwargs: object,
     ) -> None:
         super().__init__(parent=parent)
         self.setWordWrap(word_wrap)
+        if shrinkable:
+            self.setMinimumWidth(40)
+            self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        elif word_wrap:
+            self.setMinimumWidth(120)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._init_i18n_label(text_key, raw_text, fmt_kwargs)

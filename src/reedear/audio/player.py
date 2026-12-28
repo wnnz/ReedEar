@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
+import sys
 import threading
 import time
 
 import numpy as np
 
+from reedear.audio.instruments import DEFAULT_INSTRUMENT_ID
 from reedear.audio.synth import synthesize_single_note
 from reedear.audio.time_stretch import render_metronome_track, stretch_stereo_pitch_preserving
 
@@ -32,6 +35,9 @@ class DualTrackPlayer:
         self._playing: bool = False
         self.orig_volume: float = 0.70
         self.synth_volume: float = 0.90
+        self.instrument_id: str = DEFAULT_INSTRUMENT_ID
+        self.soundfont_path: str = ""
+        self.harmonica_preset: str = "chromatic_12"
         self.metronome_enabled: bool = False
         self.metronome_volume: float = 0.55
         self._speed: float = 1.0
@@ -40,7 +46,11 @@ class DualTrackPlayer:
         self._stream: object | None = None
         self._wall_anchor: float = 0.0
         self._cursor_anchor_sec: float = 0.0
-        self._headless_fallback: bool = False
+        self._headless_fallback: bool = bool(
+            os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+            or "PYTEST_CURRENT_TEST" in os.environ
+            or "pytest" in sys.modules
+        )
 
     def configure_metronome_grid(
         self, bpm: float, beats_per_bar: int, beat_unit: int, first_downbeat_sec: float
@@ -240,7 +250,15 @@ class DualTrackPlayer:
         try:
             import sounddevice as sd
 
-            sd.play(synthesize_single_note(midi_pitch, dur_sec=0.22, sr=self.sr), samplerate=self.sr, blocking=False)
+            clip = synthesize_single_note(
+                midi_pitch,
+                dur_sec=0.24,
+                sr=self.sr,
+                instrument_id=self.instrument_id,
+                soundfont_path=self.soundfont_path,
+                harmonica_preset=self.harmonica_preset,
+            )
+            sd.play(clip, samplerate=self.sr, blocking=False)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Note audition unavailable: %s", exc)
             self._headless_fallback = True

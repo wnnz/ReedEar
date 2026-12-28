@@ -1,4 +1,4 @@
-"""Harmonica preview synthesizer (pure-NumPy Free-Reed physical synth + .sf2 + MIDI export)."""
+"""Score preview synthesizer (multi-instrument physical synth + .sf2 + General MIDI export)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,14 @@ from pathlib import Path
 import numpy as np
 import symusic
 
+from reedear.audio.instruments import (
+    DEFAULT_INSTRUMENT_ID,
+    get_instrument_spec,
+    render_instrument_tone,
+)
 from reedear.models.score import TICKS_PER_QUARTER, ScoreDocument
+
+_RINGING_INSTRUMENTS = frozenset({"piano", "acoustic_guitar", "music_box"})
 
 
 def _collect_merged_note_spans(doc: ScoreDocument) -> list[tuple[int, float, float]]:
@@ -43,37 +50,12 @@ def _collect_merged_note_spans(doc: ScoreDocument) -> list[tuple[int, float, flo
     return spans
 
 
-def _render_free_reed_tone(midi_pitch: int, dur_sec: float, sr: int) -> np.ndarray:
-    """Synthesize a warm metallic harmonica free-reed waveform using additive harmonics."""
-    n_samples = max(1, int(dur_sec * sr))
-    t = np.arange(n_samples, dtype=np.float32) / float(sr)
-    freq = 440.0 * (2.0 ** ((midi_pitch - 69) / 12.0))
-
-    # Gentle breath vibrato kicks in gradually on notes longer than 0.30s
-    vib_depth = 0.0035 * np.clip((t - 0.18) / 0.25, 0.0, 1.0)
-    inst_phase = 2.0 * np.pi * freq * (t + (vib_depth / (2.0 * np.pi * 5.4)) * np.sin(2.0 * np.pi * 5.4 * t))
-
-    harmonics = (1.00, 0.44, 0.30, 0.14, 0.07, 0.03)
-    wave = np.zeros(n_samples, dtype=np.float32)
-    nyquist = sr * 0.46
-    for idx, amp in enumerate(harmonics, start=1):
-        if freq * idx < nyquist:
-            wave += amp * np.sin(inst_phase * idx)
-
-    # Smooth breath attack (18ms) & release (24ms) envelope
-    env = np.ones(n_samples, dtype=np.float32)
-    att = min(n_samples // 2, max(1, int(0.018 * sr)))
-    rel = min(n_samples // 2, max(1, int(0.024 * sr)))
-    env[:att] = np.linspace(0.0, 1.0, att, dtype=np.float32)
-    env[-rel:] *= np.linspace(1.0, 0.0, rel, dtype=np.float32)
-    return (wave * env * 0.22).astype(np.float32)
-
-
 def _try_fluidsynth_render(
     spans: list[tuple[int, float, float]],
     total_samples: int,
     sr: int,
     soundfont_path: str,
+    gm_program: int = 22,
 ) -> np.ndarray | None:
     if not soundfont_path or not Path(soundfont_path).exists():
         return None
@@ -82,7 +64,7 @@ def _try_fluidsynth_render(
 
         fs = fluidsynth.Synth(samplerate=float(sr))
         sfid = fs.sfload(soundfont_path)
-        fs.program_select(0, sfid, 0, 22)
+        fs.program_select(0, sfid, 0, int(gm_program))
         events: list[tuple[int, bool, int]] = []
         for pitch, t0, t1 in spans:
             s0 = max(0, min(total_samples - 1, int(t0 * sr)))
@@ -116,20 +98,29 @@ def synthesize_score_audio(
     sr: int = 44100,
     soundfont_path: str = "",
     min_length_samples: int = 0,
+    instrument_id: str = DEFAULT_INSTRUMENT_ID,
 ) -> np.ndarray:
-    """Render ScoreDocument to stereo float32 (N, 2) harmonica audio buffer."""
+    """Render ScoreDocument to stereo float32 (N, 2) preview buffer using selected instrument."""
+    spec = get_instrument_spec(instrument_id)
     spans = _collect_merged_note_spans(doc)
-    total_samples = max(min_length_samples, int((doc.total_duration_sec + 0.3) * sr), 1)
+    total_samples = max(min_length_samples, int((doc.total_duration_sec + 0.35) * sr), 1)
 
-    sf2_audio = _try_fluidsynth_render(spans, total_samples, sr, soundfont_path)
+    sf2_audio = _try_fluidsynth_render(spans, total_samples, sr, soundfont_path, spec.gm_program)
     if sf2_audio is not None:
         return sf2_audio
 
+    tail_bonus = 0.14 if spec.instrument_id in _RINGING_INSTRUMENTS else 0.0
     mono = np.zeros(total_samples, dtype=np.float32)
     for pitch, t0, t1 in spans:
-        dur = max(0.04, t1 - t0)
+        dur = max(0.04, t1 - t0) + tail_bonus
         s0 = max(0, int(t0 * sr))
-        tone = _render_free_reed_tone(pitch, dur, sr)
+        tone = render_instrument_tone(
+            pitch,
+            dur,
+            sr=sr,
+            instrument_id=spec.instrument_id,
+            harmonica_preset=doc.harmonica_preset,
+        )
         s1 = min(total_samples, s0 + len(tone))
         if s1 > s0:
             mono[s0:s1] += tone[: s1 - s0]
@@ -137,14 +128,40 @@ def synthesize_score_audio(
     return np.stack([mono, mono], axis=1)
 
 
-def synthesize_single_note(midi_pitch: int, dur_sec: float = 0.24, sr: int = 44100) -> np.ndarray:
-    """Synthesize a quick single-note preview clip when user clicks or edits a note."""
-    tone = _render_free_reed_tone(midi_pitch, dur_sec, sr)
+def synthesize_single_note(
+    midi_pitch: int,
+    dur_sec: float = 0.26,
+    sr: int = 44100,
+    instrument_id: str = DEFAULT_INSTRUMENT_ID,
+    soundfont_path: str = "",
+    harmonica_preset: str = "chromatic_12",
+) -> np.ndarray:
+    """Synthesize a quick single-note audition clip in the active MIDI instrument."""
+    spec = get_instrument_spec(instrument_id)
+    clip_dur = dur_sec + (0.12 if spec.instrument_id in _RINGING_INSTRUMENTS else 0.0)
+    total_samples = max(1, int((clip_dur + 0.04) * sr))
+    sf2_audio = _try_fluidsynth_render(
+        [(midi_pitch, 0.0, dur_sec)], total_samples, sr, soundfont_path, spec.gm_program
+    )
+    if sf2_audio is not None:
+        return sf2_audio
+    tone = render_instrument_tone(
+        midi_pitch,
+        clip_dur,
+        sr=sr,
+        instrument_id=spec.instrument_id,
+        harmonica_preset=harmonica_preset,
+    )
     return np.stack([tone, tone], axis=1)
 
 
-def export_score_to_midi(doc: ScoreDocument, out_path: str | Path) -> Path:
-    """Export quantized ScoreDocument (with merged ties) to a standard .mid file."""
+def export_score_to_midi(
+    doc: ScoreDocument,
+    out_path: str | Path,
+    instrument_id: str = DEFAULT_INSTRUMENT_ID,
+) -> Path:
+    """Export quantized ScoreDocument (with merged ties) to a standard General MIDI .mid file."""
+    spec = get_instrument_spec(instrument_id)
     tpq = 480
     scale = tpq // TICKS_PER_QUARTER
     score = symusic.Score(tpq)
@@ -152,7 +169,7 @@ def export_score_to_midi(doc: ScoreDocument, out_path: str | Path) -> Path:
     score.time_signatures.append(
         symusic.TimeSignature(time=0, numerator=doc.beats_per_bar, denominator=doc.beat_unit)
     )
-    track = symusic.Track(name="ReedEar Harmonica", program=22, is_drum=False)
+    track = symusic.Track(name=spec.track_name, program=spec.gm_program, is_drum=False)
 
     active_pitch: int | None = None
     active_start_tick = 0
@@ -166,7 +183,12 @@ def export_score_to_midi(doc: ScoreDocument, out_path: str | Path) -> Path:
             if note.tied_from_prev and active_pitch == note.midi_pitch:
                 if not note.tied_to_next:
                     track.notes.append(
-                        symusic.Note(time=active_start_tick, duration=et - active_start_tick, pitch=active_pitch, velocity=96)
+                        symusic.Note(
+                            time=active_start_tick,
+                            duration=et - active_start_tick,
+                            pitch=active_pitch,
+                            velocity=96,
+                        )
                     )
                     active_pitch = None
             elif note.tied_to_next:

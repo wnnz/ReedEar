@@ -1,4 +1,4 @@
-"""Ergonomic keyboard shortcut & note-cursor navigation handler for JianpuScoreView."""
+"""Ergonomic keyboard shortcut & beat-slot cursor navigation handler for JianpuScoreView."""
 
 from __future__ import annotations
 
@@ -22,28 +22,39 @@ _DIGIT_KEYS: dict[int, int] = {
 
 
 def step_note_selection(view: JianpuScoreView, step: int, extend: bool = False) -> None:
-    """Move cursor to previous/next ScoreNote across measures with auto-scroll & audition."""
+    """Move cursor across beat slots (including '-' sustain dashes) or notes with auto-scroll."""
     doc = view.document
     if doc is None:
         return
     flat = doc.all_notes()
     if not flat:
         return
-    cur_ids = view.selected_note_ids
-    anchor_idx = 0
-    if cur_ids:
-        indices = [i for i, (_, n) in enumerate(flat) if n.note_id in cur_ids]
-        if indices:
-            anchor_idx = indices[-1] if step > 0 else indices[0]
-            target_idx = max(0, min(len(flat) - 1, anchor_idx + step))
-        else:
-            target_idx = 0
-    else:
-        target_idx = 0
+    if not extend:
+        slots: list[tuple[str, int]] = []
+        for _, n in flat:
+            cnt = (n.duration_ticks // 12) if (n.duration_ticks >= 24 and n.duration_ticks % 12 == 0) else 1
+            for s_idx in range(cnt):
+                slots.append((n.note_id, s_idx))
+        cur_slot = view.selected_slot
+        cur_ids = view.selected_note_ids
+        target_i = 0
+        if cur_slot and cur_slot in slots:
+            target_i = max(0, min(len(slots) - 1, slots.index(cur_slot) + step))
+        elif cur_ids:
+            matches = [i for i, (nid, _) in enumerate(slots) if nid in cur_ids]
+            if matches:
+                anchor = matches[-1] if step > 0 else matches[0]
+                target_i = max(0, min(len(slots) - 1, anchor + step))
+        chosen = slots[target_i]
+        view.select_note_ids({chosen[0]}, audition=True, ensure_visible=True, slot=chosen)
+        return
 
+    cur_ids = view.selected_note_ids
+    indices = [i for i, (_, n) in enumerate(flat) if n.note_id in cur_ids]
+    anchor_idx = (indices[-1] if step > 0 else indices[0]) if indices else 0
+    target_idx = max(0, min(len(flat) - 1, anchor_idx + step)) if indices else 0
     target_note = flat[target_idx][1]
-    new_ids = (set(cur_ids) | {target_note.note_id}) if extend else {target_note.note_id}
-    view.select_note_ids(new_ids, audition=not extend, ensure_visible=True)
+    view.select_note_ids(set(cur_ids) | {target_note.note_id}, audition=False, ensure_visible=True)
 
 
 def _handle_edit_key(view: JianpuScoreView, key: int, shift: bool) -> bool:

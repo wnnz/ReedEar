@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
+from reedear.audio.instruments import DEFAULT_INSTRUMENT_ID
 from reedear.audio.synth import synthesize_score_audio
 from reedear.engines.chunking import CancelToken, TranscriptionCancelledError
 from reedear.engines.model_manager import ModelManager
@@ -77,6 +78,7 @@ class TranscribeWorker(_ManagedWorker):
         harmonica_preset: str,
         auto_fold: bool,
         soundfont_path: str = "",
+        instrument_id: str = DEFAULT_INSTRUMENT_ID,
     ) -> None:
         super().__init__()
         self._path = media_path
@@ -86,6 +88,7 @@ class TranscribeWorker(_ManagedWorker):
         self._harmonica = harmonica_preset
         self._auto_fold = auto_fold
         self._sf2 = soundfont_path
+        self._instrument = instrument_id
         self.cancel_token = CancelToken()
 
     def cancel(self) -> None:
@@ -119,7 +122,11 @@ class TranscribeWorker(_ManagedWorker):
 
             min_samples = len(orig_audio) if orig_audio is not None else 0
             synth = synthesize_score_audio(
-                doc, sr=sr, soundfont_path=self._sf2, min_length_samples=min_samples
+                doc,
+                sr=sr,
+                soundfont_path=self._sf2,
+                min_length_samples=min_samples,
+                instrument_id=self._instrument,
             )
             self.finished_ok.emit(
                 TranscriptionJobOutput(
@@ -147,12 +154,14 @@ class SynthRefreshWorker(_ManagedWorker):
         sr: int = 44100,
         soundfont_path: str = "",
         min_samples: int = 0,
+        instrument_id: str = DEFAULT_INSTRUMENT_ID,
     ) -> None:
         super().__init__()
         self._doc = copy.deepcopy(doc)
         self._sr = sr
         self._sf2 = soundfont_path
         self._min_samples = min_samples
+        self._instrument = instrument_id
 
     def run(self) -> None:
         try:
@@ -161,6 +170,7 @@ class SynthRefreshWorker(_ManagedWorker):
                 sr=self._sr,
                 soundfont_path=self._sf2,
                 min_length_samples=self._min_samples,
+                instrument_id=self._instrument,
             )
             self.finished_ok.emit(audio)
         except Exception as exc:  # noqa: BLE001

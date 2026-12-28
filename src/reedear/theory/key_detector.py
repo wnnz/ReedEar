@@ -133,6 +133,25 @@ def detect_global_key(notes: list[RawNoteEvent]) -> str:
     return pitch_class_to_key(pc)
 
 
+def _key_correlation(hist: np.ndarray, key_name: str) -> float:
+    """Compute best Krumhansl-Kessler correlation (major or relative natural minor) for key_name."""
+    if float(hist.sum()) <= 1e-9:
+        return 0.0
+    norm_hist = hist - hist.mean()
+    denom = float(np.linalg.norm(norm_hist))
+    if denom <= 1e-9:
+        return 0.5
+    pc = key_to_pitch_class(key_name)
+    maj = np.roll(_MAJOR_PROFILE, pc)
+    maj_c = float(np.dot(norm_hist, maj - maj.mean()) / (denom * np.linalg.norm(maj - maj.mean())))
+    rel_min = np.roll(_MINOR_PROFILE, (pc - 3) % 12)
+    min_c = float(
+        np.dot(norm_hist, rel_min - rel_min.mean())
+        / (denom * np.linalg.norm(rel_min - rel_min.mean()))
+    )
+    return max(maj_c, min_c)
+
+
 def detect_section_modulations(
     notes: list[RawNoteEvent],
     bar_duration_sec: float,
@@ -140,7 +159,7 @@ def detect_section_modulations(
     base_key: str,
     window_bars: int = 8,
 ) -> dict[int, str]:
-    """Detect confident mid-song key modulations (e.g. anime chorus +1 semitone)."""
+    """Detect confident mid-song key modulations without misclassifying IV/V chord lingers."""
     if total_bars < window_bars * 2 or bar_duration_sec <= 0.1:
         return {}
     changes: dict[int, str] = {}
@@ -154,11 +173,12 @@ def detect_section_modulations(
             if t0 <= n.onset_sec < t1:
                 hist[n.pitch_midi % 12] += max(0.05, n.duration_sec)
                 count += 1
-        if count < 8:
+        if count < 12:
             continue
         pc, corr = _estimate_pc_from_histogram(hist)
         cand_key = pitch_class_to_key(pc)
-        if cand_key != active_key and corr >= 0.68:
+        active_corr = _key_correlation(hist, active_key)
+        if cand_key != active_key and corr >= 0.74 and (corr - active_corr) >= 0.10:
             changes[bar_idx] = cand_key
             active_key = cand_key
     return changes

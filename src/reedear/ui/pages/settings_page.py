@@ -1,12 +1,19 @@
-"""Preferences page supporting live no-restart Theme and Language switching."""
+"""Preferences page supporting live Theme, Language, Library storage migration, and SoundFont."""
 
 from __future__ import annotations
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 
-from reedear.config import ConfigStore, LocaleChoice, ThemeChoice
+from reedear.audio.instruments import get_instrument_spec, instrument_select_options
+from reedear.config import ComputeDeviceChoice, ConfigStore, LocaleChoice, ThemeChoice
+from reedear.engines.hardware import set_preferred_compute_device
 from reedear.i18n import i18n
+from reedear.ui.pages.library_helpers import (
+    open_folder_in_shell,
+    prompt_change_and_migrate_library_dir,
+)
 from reedear.ui.theme import theme_manager
 from reedear.ui.widgets import (
     AppButton,
@@ -23,7 +30,11 @@ from reedear.ui.widgets import (
 
 
 class SettingsPage(AppScrollArea):
-    """Live theme, language, octave-folding, lyric, and SoundFont preferences."""
+    """Live theme, language, library storage location/migration, and audio preferences."""
+
+    library_dir_changed = Signal(str)
+    instrument_changed = Signal(str)
+    compute_device_changed = Signal(str)
 
     def __init__(self, store: ConfigStore, parent: QWidget | None = None) -> None:
         super().__init__(parent=parent)
@@ -39,6 +50,7 @@ class SettingsPage(AppScrollArea):
         root.addWidget(AppTitleLabel("settings.title", parent=container))
         root.addWidget(AppCaptionLabel("settings.subtitle", parent=container))
         self._build_appearance_section(root, container)
+        self._build_storage_section(root, container)
         self._build_transcription_section(root, container)
         root.addStretch(1)
 
@@ -70,9 +82,41 @@ class SettingsPage(AppScrollArea):
             AppSettingRow("settings.lang.label", "settings.lang.desc", self.sel_lang, container)
         )
 
+    def _build_storage_section(self, root: QVBoxLayout, container: QWidget) -> None:
+        root.addSpacing(8)
+        root.addWidget(AppSectionLabel("settings.section.storage", parent=container))
+        lib_row = AppSettingRow(
+            "settings.projects_dir.label", "settings.projects_dir.desc", parent=container
+        )
+        self.edit_projects_dir = AppLineEdit(parent=lib_row)
+        self.edit_projects_dir.setFixedWidth(240)
+        self.edit_projects_dir.setReadOnly(True)
+        self.refresh_storage_display()
+
+        btn_migrate = AppButton("library.btn.change_dir", icon=FIF.FOLDER, parent=lib_row)
+        btn_open = AppButton("library.btn.open_dir", parent=lib_row)
+        btn_migrate.clicked.connect(self._on_change_projects_dir)
+        btn_open.clicked.connect(
+            lambda: open_folder_in_shell(self._store.config.resolved_projects_dir(), self)
+        )
+        lib_row.right_layout.addWidget(self.edit_projects_dir)
+        lib_row.right_layout.addWidget(btn_migrate)
+        lib_row.right_layout.addWidget(btn_open)
+        root.addWidget(lib_row)
+
     def _build_transcription_section(self, root: QVBoxLayout, container: QWidget) -> None:
         root.addSpacing(8)
         root.addWidget(AppSectionLabel("settings.section.transcription", parent=container))
+
+        self.sel_device = AppSelect(
+            [("auto", "settings.device.auto"), ("cpu", "settings.device.cpu")],
+            parent=container,
+        )
+        self.sel_device.set_value(self._store.config.compute_device)
+        self.sel_device.value_changed.connect(self._on_device_changed)
+        root.addWidget(
+            AppSettingRow("settings.device.label", "settings.device.desc", self.sel_device, container)
+        )
 
         self.sw_autofold = AppSwitch(checked=self._store.config.auto_fold_octaves, parent=container)
         self.sw_autofold.checkedChanged.connect(self._on_autofold_changed)
@@ -86,6 +130,18 @@ class SettingsPage(AppScrollArea):
         self.sw_lyrics.checkedChanged.connect(self._on_lyrics_changed)
         root.addWidget(
             AppSettingRow("settings.lyrics.label", "settings.lyrics.desc", self.sw_lyrics, container)
+        )
+
+        self.sel_instrument = AppSelect(instrument_select_options(), parent=container)
+        self.sel_instrument.set_value(self._store.config.midi_instrument)
+        self.sel_instrument.value_changed.connect(self._on_instrument_changed)
+        root.addWidget(
+            AppSettingRow(
+                "settings.instrument.label",
+                "settings.instrument.desc",
+                self.sel_instrument,
+                container,
+            )
         )
 
         sf2_row = AppSettingRow("settings.sf2.label", "settings.sf2.desc", parent=container)
@@ -102,6 +158,24 @@ class SettingsPage(AppScrollArea):
         sf2_row.right_layout.addWidget(btn_clear)
         root.addWidget(sf2_row)
 
+    def refresh_storage_display(self) -> None:
+        self.edit_projects_dir.setText(str(self._store.config.resolved_projects_dir()))
+
+    def refresh_instrument_display(self) -> None:
+        self.sel_instrument.set_value(self._store.config.midi_instrument)
+
+    def _on_instrument_changed(self, val: str) -> None:
+        inst_id = get_instrument_spec(val).instrument_id
+        self._store.config.midi_instrument = inst_id  # type: ignore[assignment]
+        self._store.save()
+        self.instrument_changed.emit(inst_id)
+
+    def _on_change_projects_dir(self) -> None:
+        new_dir = prompt_change_and_migrate_library_dir(self, self._store)
+        if new_dir is not None:
+            self.refresh_storage_display()
+            self.library_dir_changed.emit(str(new_dir))
+
     def _on_theme_changed(self, val: str) -> None:
         choice: ThemeChoice = "dark" if val == "dark" else ("auto" if val == "auto" else "light")
         self._store.config.theme = choice
@@ -117,6 +191,13 @@ class SettingsPage(AppScrollArea):
     def _on_autofold_changed(self, checked: bool) -> None:
         self._store.config.auto_fold_octaves = bool(checked)
         self._store.save()
+
+    def _on_device_changed(self, val: str) -> None:
+        choice: ComputeDeviceChoice = "cpu" if val == "cpu" else "auto"
+        self._store.config.compute_device = choice
+        self._store.save()
+        set_preferred_compute_device(choice)
+        self.compute_device_changed.emit(choice)
 
     def _on_lyrics_changed(self, checked: bool) -> None:
         self._store.config.extract_lyrics = bool(checked)

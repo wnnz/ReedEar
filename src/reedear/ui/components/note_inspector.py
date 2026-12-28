@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 
@@ -19,8 +19,9 @@ from reedear.ui.widgets import (
 
 
 class NoteInspectorBar(AppCard):
-    """Quick pitch/octave/rhythm/tie/lyric/stem editor and harmonica range status strip."""
+    """Balanced two-row pitch/octave/rhythm/tie/lyric/stem editor and range status strip."""
 
+    degree_clicked = Signal(int)
     pitch_shift_clicked = Signal(int)
     rest_clicked = Signal()
     split_clicked = Signal()
@@ -33,21 +34,37 @@ class NoteInspectorBar(AppCard):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent=parent)
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 8, 14, 8)
+        root.setContentsMargins(12, 8, 12, 8)
         root.setSpacing(6)
 
         top = QHBoxLayout()
-        top.setSpacing(12)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(8)
         self.lbl_title = AppSectionLabel(text_key="studio.inspector.title", parent=self)
         self.lbl_sel = AppCaptionLabel(
-            text_key="studio.inspector.no_selection", parent=self, word_wrap=False
+            text_key="studio.inspector.no_selection",
+            parent=self,
+            word_wrap=False,
+            shrinkable=True,
         )
         self.lbl_range = AppCaptionLabel(
             text_key="studio.inspector.range_ok", parent=self, word_wrap=False
         )
+        self.lbl_stem = AppCaptionLabel(
+            text_key="studio.inspector.stem_switch", parent=self, word_wrap=False
+        )
+        self.sel_stem = AppSelect(is_i18n_keys=False, parent=self)
+        self.sel_stem.setMinimumWidth(135)
+        self.btn_bulk_lyric = AppButton(
+            "studio.inspector.bulk_lyric", icon=FIF.EDIT, parent=self
+        )
+
         top.addWidget(self.lbl_title)
         top.addWidget(self.lbl_sel, stretch=1)
         top.addWidget(self.lbl_range)
+        top.addWidget(self.lbl_stem)
+        top.addWidget(self.sel_stem)
+        top.addWidget(self.btn_bulk_lyric)
         root.addLayout(top)
         root.addLayout(self._build_controls_row())
 
@@ -55,9 +72,23 @@ class NoteInspectorBar(AppCard):
         self.set_available_stems([])
         self.update_selection([])
 
+    def minimumSizeHint(self) -> QSize:
+        base = super().minimumSizeHint()
+        return QSize(min(820, base.width()), base.height())
+
     def _build_controls_row(self) -> QHBoxLayout:
         btns = QHBoxLayout()
-        btns.setSpacing(5)
+        btns.setContentsMargins(0, 0, 0, 0)
+        btns.setSpacing(4)
+        self._deg_btns: list[AppButton] = []
+        for deg in range(1, 8):
+            db = AppButton(parent=self)
+            db.setText(str(deg))
+            db.setFixedWidth(30)
+            db.clicked.connect(lambda _=False, d=deg: self.degree_clicked.emit(d))
+            self._deg_btns.append(db)
+            btns.addWidget(db)
+        btns.addSpacing(4)
         self.btn_p_up = AppButton("studio.inspector.pitch_up", parent=self)
         self.btn_p_dn = AppButton("studio.inspector.pitch_down", parent=self)
         self.btn_o_up = AppButton("studio.inspector.oct_up", parent=self)
@@ -68,17 +99,8 @@ class NoteInspectorBar(AppCard):
         self.btn_rest = AppButton("studio.inspector.to_rest", parent=self)
 
         self.edit_lyric = AppLineEdit("studio.inspector.lyric_placeholder", parent=self)
-        self.edit_lyric.setFixedWidth(135)
+        self.edit_lyric.setFixedWidth(120)
         self.btn_lyric = AppButton("studio.inspector.apply_lyric", parent=self)
-        self.btn_bulk_lyric = AppButton(
-            "studio.inspector.bulk_lyric", icon=FIF.EDIT, parent=self
-        )
-
-        self.lbl_stem = AppCaptionLabel(
-            text_key="studio.inspector.stem_switch", parent=self, word_wrap=False
-        )
-        self.sel_stem = AppSelect(is_i18n_keys=False, parent=self)
-        self.sel_stem.setMinimumWidth(115)
 
         for b in (
             self.btn_p_up,
@@ -91,13 +113,10 @@ class NoteInspectorBar(AppCard):
             self.btn_rest,
         ):
             btns.addWidget(b)
-        btns.addSpacing(8)
+        btns.addSpacing(6)
         btns.addWidget(self.edit_lyric)
         btns.addWidget(self.btn_lyric)
-        btns.addWidget(self.btn_bulk_lyric)
         btns.addStretch(1)
-        btns.addWidget(self.lbl_stem)
-        btns.addWidget(self.sel_stem)
         return btns
 
     def _wire_signals(self) -> None:
@@ -120,11 +139,19 @@ class NoteInspectorBar(AppCard):
         if val:
             self.stem_switch_requested.emit(val)
 
-    def set_available_stems(self, stem_names: list[str]) -> None:
-        visible = len(stem_names) > 1
+    def set_available_stems(self, stem_options: list[tuple[str, str]] | list[str]) -> None:
+        pairs = [
+            (item if isinstance(item, tuple) else (item, item))
+            for item in stem_options
+        ]
+        visible = len(pairs) > 1
         self.lbl_stem.setVisible(visible)
         self.sel_stem.setVisible(visible)
-        self.sel_stem.set_options([(s, s) for s in stem_names], is_i18n_keys=False)
+        self.sel_stem.blockSignals(True)
+        try:
+            self.sel_stem.set_options(pairs, is_i18n_keys=False)
+        finally:
+            self.sel_stem.blockSignals(False)
 
     def update_range_diagnosis(self, diag: RangeDiagnosis) -> None:
         if diag.is_clean:
@@ -140,6 +167,8 @@ class NoteInspectorBar(AppCard):
     def update_selection(self, selected: list[tuple[int, ScoreNote]]) -> None:
         has_any = len(selected) > 0
         is_one = len(selected) == 1
+        for db in self._deg_btns:
+            db.setEnabled(has_any)
         for b in (self.btn_p_up, self.btn_p_dn, self.btn_o_up, self.btn_o_dn, self.btn_rest):
             b.setEnabled(has_any)
         self.btn_split.setEnabled(is_one and selected[0][1].duration_ticks >= 4)

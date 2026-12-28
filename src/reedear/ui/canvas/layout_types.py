@@ -26,6 +26,7 @@ class GlyphLayout:
     requires_slide: bool = False
     lyric: str = ""
     beam_bottom_y: float = 0.0
+    slot_index: int = 0
 
 
 @dataclass

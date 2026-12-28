@@ -126,8 +126,14 @@ def _draw_glyph(
     palette: CanvasPalette,
     is_selected: bool,
     show_range_warn: bool,
+    selected_slot: tuple[str, int] | None = None,
 ) -> None:
-    if is_selected and not g.is_sustain_dash:
+    draw_sel = False
+    if selected_slot is not None and g.note_id == selected_slot[0]:
+        draw_sel = g.slot_index == selected_slot[1]
+    elif is_selected and not g.is_sustain_dash:
+        draw_sel = True
+    if draw_sel:
         hx, hy, hw, hh = g.hit_rect
         painter.setPen(QPen(QColor(palette.selection_border), 1.2))
         painter.setBrush(QColor(palette.selection_bg))
@@ -169,6 +175,7 @@ def _draw_row(
     palette: CanvasPalette,
     selected_ids: set[str],
     show_range_warn: bool,
+    selected_slot: tuple[str, int] | None = None,
 ) -> None:
     if not row.measures:
         return
@@ -184,7 +191,9 @@ def _draw_row(
     draw_triplet_brackets(painter, row.triplets, slur_color)
 
     for g in row.glyphs:
-        _draw_glyph(painter, doc, g, palette, g.note_id in selected_ids, show_range_warn)
+        _draw_glyph(
+            painter, doc, g, palette, g.note_id in selected_ids, show_range_warn, selected_slot
+        )
 
 
 def paint_score_page(
@@ -195,6 +204,7 @@ def paint_score_page(
     selected_ids: set[str] | None = None,
     show_range_warn: bool = True,
     total_pages: int = 1,
+    selected_slot: tuple[str, int] | None = None,
 ) -> None:
     """Paint one full PageBox onto any QPainter target."""
     painter.save()
@@ -207,7 +217,7 @@ def paint_score_page(
 
     sel = selected_ids or set()
     for row in page.rows:
-        _draw_row(painter, doc, row, palette, sel, show_range_warn)
+        _draw_row(painter, doc, row, palette, sel, show_range_warn, selected_slot)
 
     if total_pages > 1:
         painter.setPen(QColor(palette.secondary_ink))

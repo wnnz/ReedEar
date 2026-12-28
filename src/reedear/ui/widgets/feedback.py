@@ -71,7 +71,7 @@ class AppToast:
 
 
 class AppFileDialog:
-    """Localized native OS open/save file dialog helper."""
+    """Localized native OS open/save file and directory picker helper."""
 
     @staticmethod
     def open_file(parent: QWidget, title_key: str, file_filter: str, start_dir: str = "") -> str:
@@ -92,3 +92,11 @@ class AppFileDialog:
             file_filter,
         )
         return path
+
+    @staticmethod
+    def pick_directory(parent: QWidget, title_key: str, start_dir: str = "") -> str:
+        return QFileDialog.getExistingDirectory(
+            parent,
+            i18n.tr(title_key),
+            start_dir,
+        )

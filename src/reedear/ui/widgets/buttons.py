@@ -1,8 +1,8 @@
-"""Unified App* button wrappers with live i18n subscription and Fluent theming."""
+"""Unified App* button wrappers with live i18n subscription and non-clipping size policies."""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget
 from qfluentwidgets import (
     FluentIconBase,
     PrimaryPushButton,
@@ -25,6 +25,7 @@ class AppButton(PushButton):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent=parent)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         if icon is not None:
             self.setIcon(icon)
         self._text_key = text_key
@@ -41,6 +42,7 @@ class AppButton(PushButton):
             self.setText(i18n.tr(self._text_key))
         if self._tooltip_key:
             self.setToolTip(i18n.tr(self._tooltip_key))
+        self.updateGeometry()
 
 
 class AppPrimaryButton(PrimaryPushButton):
@@ -54,6 +56,7 @@ class AppPrimaryButton(PrimaryPushButton):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent=parent)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         if icon is not None:
             self.setIcon(icon)
         self._text_key = text_key
@@ -70,6 +73,7 @@ class AppPrimaryButton(PrimaryPushButton):
             self.setText(i18n.tr(self._text_key))
         if self._tooltip_key:
             self.setToolTip(i18n.tr(self._tooltip_key))
+        self.updateGeometry()
 
 
 class AppToolButton(ToolButton):
@@ -82,6 +86,7 @@ class AppToolButton(ToolButton):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent=parent)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setIcon(icon)
         self._tooltip_key = tooltip_key
         self._unsub = i18n.subscribe(self._refresh_i18n)
@@ -102,6 +107,7 @@ class AppToggleButton(TogglePushButton):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent=parent)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         if icon is not None:
             self.setIcon(icon)
         self._text_key = text_key
@@ -111,3 +117,4 @@ class AppToggleButton(TogglePushButton):
     def _refresh_i18n(self, _locale: str) -> None:
         if self._text_key:
             self.setText(i18n.tr(self._text_key))
+        self.updateGeometry()

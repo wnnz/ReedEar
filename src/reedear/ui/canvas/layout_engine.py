@@ -96,7 +96,7 @@ def _layout_measure_glyphs(
             accidental=(note.accidental if is_head else ""),
             x_center=xc,
             y_baseline=y_base,
-            hit_rect=(xc - 13.0, y_base - 26.0, 26.0, 46.0),
+            hit_rect=(xc - 15.0, y_base - 28.0, 30.0, 50.0),
             beam_count=b_cnt,
             octave_shift=(note.octave_shift if is_head else 0),
             has_aug_dot=has_dot,
@@ -107,6 +107,7 @@ def _layout_measure_glyphs(
             requires_slide=slide,
             lyric=(note.lyric if idx == 0 else ""),
             beam_bottom_y=y_base + 7.0 + (b_cnt * 4.2 if b_cnt > 0 else 0.0),
+            slot_index=idx,
         )
         glyphs.append(g)
         if b_cnt > 0:

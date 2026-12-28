@@ -12,6 +12,7 @@ from reedear.models.score import Measure, ScoreDocument
 from reedear.theory.harmonica_range import diagnose_and_mark_range
 from reedear.theory.key_detector import refresh_score_pitches
 from reedear.theory.quantizer import quantize_to_score
+from reedear.theory.score_editor import _clear_mismatched_ties
 
 
 class ShiftNotesPitchCommand(QUndoCommand):
@@ -40,6 +41,7 @@ class ShiftNotesPitchCommand(QUndoCommand):
                 old = self._before[n.note_id]
                 base = 60 if old is None else old
                 n.midi_pitch = max(21, min(108, base + self._delta))
+        _clear_mismatched_ties(self._doc)
         refresh_score_pitches(self._doc)
         diagnose_and_mark_range(self._doc)
         self._on_changed()
@@ -76,6 +78,7 @@ class SetNotesRestCommand(QUndoCommand):
                 n.midi_pitch = None
                 n.tied_to_next = False
                 n.tied_from_prev = False
+        _clear_mismatched_ties(self._doc)
         refresh_score_pitches(self._doc)
         diagnose_and_mark_range(self._doc)
         self._on_changed()

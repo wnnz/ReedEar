@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -25,36 +23,21 @@ from PySide6.QtWidgets import (
 
 from reedear.models.raw import RawNoteEvent
 from reedear.models.score import ScoreDocument, ScoreNote
-from reedear.theory.score_editor import (
-    fill_bulk_lyrics,
-    merge_with_next_note,
-    set_notes_degree,
-    split_note_in_half,
-    toggle_tie_to_next,
-)
+from reedear.theory import score_editor
+from reedear.ui.canvas import scene_helpers, undo_commands
 from reedear.ui.canvas.canvas_keys import handle_canvas_key_press
 from reedear.ui.canvas.layout_engine import compute_score_layout
 from reedear.ui.canvas.layout_types import ScoreLayoutResult
-from reedear.ui.canvas.scene_helpers import (
-    ScorePageGraphicsItem,
-    hit_test_layout_rect,
-    rebuild_ab_loop_overlays,
-    update_playhead_line,
-)
-from reedear.ui.canvas.undo_advanced import DocMutationCommand
-from reedear.ui.canvas.undo_commands import (
-    EditNoteLyricCommand,
-    SetNotesRestCommand,
-    ShiftNotesPitchCommand,
-    SwitchMeasuresStemCommand,
+from reedear.ui.canvas.undo_advanced import (
+    SelectionState,
+    push_view_mutation,
+    resolve_active_slot_ids,
 )
 from reedear.ui.theme import CanvasPalette, theme_manager
 
-PAGE_GAP = 32.0
-
 
 class JianpuScoreView(QGraphicsView):
-    """HiDPI vector Jianpu canvas supporting click/drag selection, undo/redo, and 60Hz playhead."""
+    """HiDPI vector Jianpu canvas supporting per-beat dash/rest selection, undo/redo, & playhead."""
 
     selection_changed = Signal(list)
     note_audition_requested = Signal(int)
@@ -72,6 +55,7 @@ class JianpuScoreView(QGraphicsView):
         self._doc: ScoreDocument | None = None
         self._layout: ScoreLayoutResult | None = None
         self._selected_ids: set[str] = set()
+        self._selected_slot: tuple[str, int] | None = None
         self._page_y_offsets: list[float] = []
         self._zoom = 1.0
         self._drag_origin: QPointF | None = None
@@ -85,6 +69,7 @@ class JianpuScoreView(QGraphicsView):
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, False)
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
         theme_manager.theme_changed.connect(self._on_theme_changed)
         self._apply_surface_bg(theme_manager.palette)
@@ -106,10 +91,20 @@ class JianpuScoreView(QGraphicsView):
     def selected_note_ids(self) -> set[str]:
         return set(self._selected_ids)
 
+    @property
+    def selected_slot(self) -> tuple[str, int] | None:
+        return self._selected_slot
+
+    def sizeHint(self) -> QSize:
+        return QSize(640, 320)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(320, 180)
+
     def set_document(self, doc: ScoreDocument, clear_undo: bool = True) -> None:
-        self._doc = doc
+        score_editor.normalize_rest_atoms(doc)
+        self._doc, self._selected_slot, self._loop_bars = doc, None, None
         self._selected_ids.clear()
-        self._loop_bars = None
         if clear_undo:
             self.undo_stack.clear()
         self.rebuild_layout()
@@ -125,21 +120,15 @@ class JianpuScoreView(QGraphicsView):
         if self._doc is None:
             return
         self._layout = compute_score_layout(self._doc)
-        y_off, total_p, max_w = 24.0, len(self._layout.pages), 960.0
-        for page in self._layout.pages:
-            self._page_y_offsets.append(y_off)
-            item = ScorePageGraphicsItem(self._doc, page, total_p, self._selected_ids)
-            item.setPos(24.0, y_off)
-            self._scene.addItem(item)
-            y_off += page.height + PAGE_GAP
-            max_w = max(max_w, page.width + 48.0)
-        self._scene.setSceneRect(0.0, 0.0, max_w, y_off)
+        self._page_y_offsets = scene_helpers.populate_score_scene(
+            self._scene, self._doc, self._layout, self._selected_ids, lambda: self._selected_slot
+        )
         self.set_loop_measure_range(self._loop_bars)
         self._scene.update()
 
     def set_loop_measure_range(self, bar_range: tuple[int, int] | None) -> None:
         self._loop_bars = bar_range
-        rebuild_ab_loop_overlays(
+        scene_helpers.rebuild_ab_loop_overlays(
             self._scene, self._loop_rects, self._loop_bars, self._layout, self._page_y_offsets
         )
 
@@ -152,17 +141,22 @@ class JianpuScoreView(QGraphicsView):
         return {m_idx for m_idx, _ in self.selected_notes()}
 
     def select_note_ids(
-        self, note_ids: set[str], audition: bool = True, ensure_visible: bool = False
+        self, note_ids: set[str], audition: bool = True,
+        ensure_visible: bool = False, slot: tuple[str, int] | None = None,
     ) -> None:
-        self._selected_ids = set(note_ids)
+        self._selected_ids.clear()
+        self._selected_ids.update(note_ids)
+        self._selected_slot = slot if (slot and slot[0] in self._selected_ids) else None
         self._scene.update()
+        self.viewport().update()
         sel = self.selected_notes()
         self.selection_changed.emit(sel)
         if len(sel) == 1 and self._doc is not None:
             m_idx, note = sel[0]
+            slot_off = (self._selected_slot[1] * 12) if self._selected_slot else 0
             if audition and note.midi_pitch is not None:
                 self.note_audition_requested.emit(int(note.midi_pitch))
-            self.note_time_clicked.emit(self._doc.tick_to_seconds(m_idx, note.start_tick))
+            self.note_time_clicked.emit(self._doc.tick_to_seconds(m_idx, note.start_tick + slot_off))
             if ensure_visible and self._layout and note.note_id in self._layout.glyph_by_note_id:
                 p_idx, g = self._layout.glyph_by_note_id[note.note_id]
                 py = self._page_y_offsets[p_idx]
@@ -177,6 +171,7 @@ class JianpuScoreView(QGraphicsView):
         super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_origin = self.mapToScene(event.position().toPoint())
         super().mousePressEvent(event)
@@ -186,16 +181,12 @@ class JianpuScoreView(QGraphicsView):
         if event.button() != Qt.MouseButton.LeftButton or self._drag_origin is None:
             return
         end_pt = self.mapToScene(event.position().toPoint())
-        if (end_pt - self._drag_origin).manhattanLength() < 6.0:
-            box = QRectF(end_pt.x() - 3.0, end_pt.y() - 3.0, 6.0, 6.0)
-            hits = hit_test_layout_rect(self._layout, self._page_y_offsets, box)
-            ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
-            new_ids = (self._selected_ids ^ hits) if ctrl else hits
-        else:
-            box = QRectF(self._drag_origin, end_pt).normalized()
-            new_ids = hit_test_layout_rect(self._layout, self._page_y_offsets, box)
+        ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        new_ids, slot = scene_helpers.select_from_release_drag(
+            self._layout, self._page_y_offsets, self._drag_origin, end_pt, ctrl, self._selected_ids
+        )
         self._drag_origin = None
-        self.select_note_ids(new_ids, audition=True)
+        self.select_note_ids(new_ids, audition=True, slot=slot)
 
     def _on_edit_applied(self) -> None:
         self.rebuild_layout()
@@ -205,72 +196,80 @@ class JianpuScoreView(QGraphicsView):
             self.note_audition_requested.emit(int(sel[0][1].midi_pitch))
         self.score_modified.emit()
 
-    def _push_doc_mut(self, label: str, fn: Callable[[ScoreDocument], object]) -> None:
-        if self._doc is not None:
-            self.undo_stack.push(
-                DocMutationCommand(label, self._doc, lambda d: (fn(d), None)[1], self._on_edit_applied)
-            )
+    def _restore_sel(self, state: SelectionState) -> None:
+        self._selected_ids.clear()
+        self._selected_ids.update(state[0])
+        self._selected_slot = state[1]
 
     def shift_selected_pitch(self, delta_semitones: int) -> None:
-        if self._doc and self._selected_ids:
-            self.undo_stack.push(
-                ShiftNotesPitchCommand(self._doc, self._selected_ids, delta_semitones, self._on_edit_applied)
+        if not (self._doc and self._selected_ids):
+            return
+        if self._selected_slot and self._selected_slot[1] > 0:
+            push_view_mutation(
+                self, f"Shift {delta_semitones:+d}",
+                lambda d: score_editor.shift_notes_pitch(d, resolve_active_slot_ids(self, d), delta_semitones),
             )
+            return
+        self.undo_stack.push(
+            undo_commands.ShiftNotesPitchCommand(self._doc, self._selected_ids, delta_semitones, self._on_edit_applied)
+        )
 
     def set_selected_degree(self, degree: int) -> None:
         if self._selected_ids:
-            ids = set(self._selected_ids)
-            self._push_doc_mut(f"Degree {degree}", lambda d: set_notes_degree(d, ids, degree))
+            push_view_mutation(self, f"Degree {degree}", lambda d: score_editor.set_notes_degree(d, resolve_active_slot_ids(self, d), degree))
 
     def set_selected_rest(self) -> None:
-        if self._doc and self._selected_ids:
-            self.undo_stack.push(SetNotesRestCommand(self._doc, self._selected_ids, self._on_edit_applied))
+        if self._selected_ids:
+            push_view_mutation(self, "Set Rest", lambda d: score_editor.set_notes_to_rest(d, resolve_active_slot_ids(self, d)))
 
     def split_selected_note(self) -> None:
         sel = self.selected_notes()
-        if len(sel) == 1 and sel[0][1].duration_ticks >= 4:
-            self._push_doc_mut("Split Note", lambda d: split_note_in_half(d, sel[0][1].note_id))
+        if len(sel) != 1 or sel[0][1].duration_ticks < 4:
+            return
+        if self._selected_slot and self._selected_slot[1] > 0:
+            push_view_mutation(self, "Detach Beat", lambda d: resolve_active_slot_ids(self, d))
+            return
+        push_view_mutation(self, "Split Note", lambda d: score_editor.split_note_in_half(d, sel[0][1].note_id))
 
     def merge_selected_note(self) -> None:
         if sel := self.selected_notes():
-            self._push_doc_mut("Merge Note", lambda d: merge_with_next_note(d, sel[0][1].note_id))
+            push_view_mutation(self, "Merge Note", lambda d: score_editor.merge_with_next_note(d, sel[0][1].note_id))
 
     def toggle_selected_tie(self) -> None:
         sel = self.selected_notes()
         if len(sel) == 1 and not sel[0][1].is_rest:
-            self._push_doc_mut("Toggle Tie", lambda d: toggle_tie_to_next(d, sel[0][1].note_id))
+            push_view_mutation(self, "Toggle Tie", lambda d: score_editor.toggle_tie_to_next(d, sel[0][1].note_id))
 
     def update_selected_lyric(self, lyric: str) -> None:
         sel = self.selected_notes()
         if self._doc and len(sel) == 1:
             self.undo_stack.push(
-                EditNoteLyricCommand(self._doc, sel[0][1].note_id, lyric, self._on_edit_applied)
+                undo_commands.EditNoteLyricCommand(self._doc, sel[0][1].note_id, lyric, self._on_edit_applied)
             )
 
     def apply_bulk_lyrics(self, text_or_lrc: str) -> int:
         if self._doc is None or not text_or_lrc.strip():
             return 0
-        sel = self.selected_notes()
-        start_id = sel[0][1].note_id if len(sel) == 1 else None
+        start_id = sel[0][1].note_id if len(sel := self.selected_notes()) == 1 else None
         box = [0]
-        self._push_doc_mut("Bulk Lyrics", lambda d: box.__setitem__(0, fill_bulk_lyrics(d, text_or_lrc, start_id)))
+        push_view_mutation(self, "Bulk Lyrics", lambda d: box.__setitem__(0, score_editor.fill_bulk_lyrics(d, text_or_lrc, start_id)))
         return box[0]
 
     def update_header_meta(self, title: str, credit: str) -> None:
-        def _mut(d: ScoreDocument) -> None:
-            d.title, d.credit = title.strip() or d.title, credit.strip()
-
-        self._push_doc_mut("Edit Header", _mut)
+        push_view_mutation(
+            self, "Edit Header",
+            lambda d: setattr(d, "title", title.strip() or d.title) or setattr(d, "credit", credit.strip()),
+        )
 
     def switch_selected_measures_stem(self, stem_notes: list[RawNoteEvent]) -> None:
         m_idxs = self.selected_measure_indices()
         if self._doc and m_idxs and stem_notes:
             self.undo_stack.push(
-                SwitchMeasuresStemCommand(self._doc, m_idxs, stem_notes, self._on_edit_applied)
+                undo_commands.SwitchMeasuresStemCommand(self._doc, m_idxs, stem_notes, self._on_edit_applied)
             )
 
     def set_playhead_time(self, time_sec: float, visible: bool = True) -> None:
-        update_playhead_line(
+        scene_helpers.update_playhead_line(
             self, self._playhead, self._doc, self._layout, self._page_y_offsets, time_sec, visible
         )
 

@@ -17,6 +17,7 @@ from reedear.ui.widgets.inputs import (
     AppSpinBox,
     AppSwitch,
 )
+from reedear.ui.widgets.project_dialogs import AppConfirmDialog, AppNewProjectDialog
 from reedear.ui.widgets.typography import (
     AppBodyLabel,
     AppCaptionLabel,
@@ -29,11 +30,13 @@ __all__ = [
     "AppButton",
     "AppCaptionLabel",
     "AppCard",
+    "AppConfirmDialog",
     "AppDoubleSpinBox",
     "AppFileDialog",
     "AppHeaderMetaDialog",
     "AppLineEdit",
     "AppLyricsDialog",
+    "AppNewProjectDialog",
     "AppPrimaryButton",
     "AppProgressBar",
     "AppScrollArea",

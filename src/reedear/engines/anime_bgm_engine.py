@@ -1,8 +1,7 @@
-"""Engine 3: Anime BGM Engine (HTDemucs 6-Stem Violin+Piano + Piano Polyphonic Skyline)."""
+"""Engine 3 & Piano Specialist: HTDemucs 6-Stem + ByteDance Piano CRNN + Multi-Voice Candidates."""
 
 from __future__ import annotations
 
-import logging
 import tempfile
 from pathlib import Path
 
@@ -13,19 +12,19 @@ import soundfile as sf
 from reedear.audio.loader import load_audio_file, to_mono
 from reedear.engines.base import BaseTranscriber, ProgressCallback
 from reedear.engines.beat_tracker import estimate_beat_grid
-from reedear.engines.lite_engine import run_basic_pitch_onnx, run_pyin_monophonic
-from reedear.engines.vocal_pop_engine import extract_pitch_with_rmvpe_or_fcpe
+from reedear.engines.ensemble_fusion import (
+    build_demasked_piano_track,
+    build_ensemble_voice_candidates,
+    extract_polyphonic_other_lead,
+    separate_if_available,
+)
+from reedear.engines.htdemucs_runner import transcribe_piano_bytedance_crnn
+from reedear.engines.lite_engine import run_basic_pitch_onnx
 from reedear.models.raw import (
     RawNoteEvent,
     RawTranscriptionResult,
     TranscribeOptions,
 )
-from reedear.theory.melody_skyline import (
-    extract_skyline_melody,
-    merge_lead_and_accompaniment,
-)
-
-logger = logging.getLogger(__name__)
 
 
 def _transcribe_polyphonic_piano(
@@ -34,33 +33,10 @@ def _transcribe_polyphonic_piano(
     models_dir: Path,
 ) -> list[RawNoteEvent]:
     """Transcribe polyphonic piano stem via ByteDance CRNN, Basic Pitch ONNX, or CQT peaks."""
-    # 1. Try ByteDance High-Resolution Piano Transcription when installed
-    try:
-        import torch
-        from piano_transcription_inference import PianoTranscription, sample_rate  # type: ignore[import-not-found]
+    crnn_notes = transcribe_piano_bytedance_crnn(piano_stereo, sr, models_dir, source_stem="piano")
+    if crnn_notes:
+        return crnn_notes
 
-        mono_p = to_mono(piano_stereo, orig_sr=sr, target_sr=sample_rate)
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        transcriptor = PianoTranscription(device=device, checkpoint_path=None)
-        with tempfile.TemporaryDirectory() as tmp:
-            mid_out = Path(tmp) / "piano.mid"
-            res = transcriptor.transcribe(mono_p, str(mid_out))
-            est_events = res.get("est_note_events", [])
-            if est_events:
-                return [
-                    RawNoteEvent(
-                        pitch_midi=int(ev["midi_note"]),
-                        onset_sec=float(ev["onset_time"]),
-                        offset_sec=float(ev["offset_time"]),
-                        velocity=int(ev.get("velocity", 88)),
-                        source_stem="piano",
-                    )
-                    for ev in est_events
-                ]
-    except (ImportError, OSError, RuntimeError, ValueError) as exc:
-        logger.debug("Optional piano_transcription_inference unavailable: %s", exc)
-
-    # 2. Try Basic Pitch ONNX multipitch
     mono_22k = to_mono(piano_stereo, orig_sr=sr, target_sr=22050)
     bp_onnx = models_dir / "nmp.onnx"
     if bp_onnx.exists() and bp_onnx.stat().st_size > 1024:
@@ -68,7 +44,6 @@ def _transcribe_polyphonic_piano(
         if poly:
             return poly
 
-    # 3. Built-in zero-weight CQT multi-peak harmonic piano transcriber fallback
     return _cqt_polyphonic_fallback(mono_22k, sr=22050, source_stem="piano")
 
 
@@ -91,7 +66,6 @@ def _cqt_polyphonic_fallback(
     )
     if cqt.size == 0 or float(np.max(cqt)) <= 1e-7:
         return []
-    # Suppress 1st octave harmonic bleed (+12 semitones) so right-hand chords stay clean
     cleaned = cqt.copy()
     cleaned[12:, :] = np.maximum(0.0, cleaned[12:, :] - 0.45 * cqt[:-12, :])
     norm = cleaned / float(np.max(cleaned))
@@ -100,13 +74,11 @@ def _cqt_polyphonic_fallback(
     events: list[RawNoteEvent] = []
     for b_idx in range(72):
         midi_p = 36 + b_idx
-        active = False
-        st_f = 0
+        active, st_f = False, 0
         for f_idx in range(norm.shape[1]):
             val = float(norm[b_idx, f_idx])
             if not active and val >= 0.30:
-                active = True
-                st_f = f_idx
+                active, st_f = True, f_idx
             elif active and val < 0.17:
                 if (f_idx - st_f) * frame_sec >= 0.06:
                     peak = float(np.max(norm[b_idx, st_f:f_idx]))
@@ -123,22 +95,24 @@ def _cqt_polyphonic_fallback(
                 active = False
         if active and (norm.shape[1] - st_f) * frame_sec >= 0.06:
             events.append(
-                RawNoteEvent(
-                    pitch_midi=midi_p,
-                    onset_sec=st_f * frame_sec,
-                    offset_sec=norm.shape[1] * frame_sec,
-                    source_stem=source_stem,
-                )
+                RawNoteEvent(midi_p, st_f * frame_sec, norm.shape[1] * frame_sec, source_stem=source_stem)
             )
     return events
 
 
-def _separate_violin_and_piano(
+def _separate_ensemble_stems(
     audio_stereo: np.ndarray,
     sr: int,
     models_dir: Path,
-) -> tuple[np.ndarray | None, np.ndarray]:
-    """Run htdemucs_6s via audio-separator to split Violin/Other and Piano stems."""
+) -> tuple[np.ndarray | None, np.ndarray, np.ndarray | None]:
+    """Run native HTDemucs 6-Stem (or audio-separator fallback) returning (other, piano, guitar)."""
+    native_stems = separate_if_available(audio_stereo, sr, models_dir)
+    if native_stems is not None:
+        other_st = native_stems.get("other")
+        guitar_st = native_stems.get("guitar")
+        demasked_piano = build_demasked_piano_track(audio_stereo, native_stems, sr)
+        return other_st, demasked_piano, guitar_st
+
     try:
         from audio_separator.separator import Separator  # type: ignore[import-not-found]
 
@@ -157,14 +131,61 @@ def _separate_violin_and_piano(
                 elif "(piano)" in low or "_piano" in low:
                     piano_st, _ = load_audio_file(fp, target_sr=sr)
             if other_st is not None or piano_st is not None:
-                return other_st, (piano_st if piano_st is not None else audio_stereo)
+                return other_st, (piano_st if piano_st is not None else audio_stereo), None
     except (ImportError, OSError, RuntimeError, ValueError):
-        return None, audio_stereo
-    return None, audio_stereo
+        return None, audio_stereo, None
+    return None, audio_stereo, None
+
+
+class BytedancePianoEngine(BaseTranscriber):
+    """ByteDance High-Resolution Piano CRNN exposing separate Pure Main, Piano, Strings, Sub-Melody, & Blend."""
+
+    engine_id = "bytedance_piano"
+
+    def transcribe(
+        self,
+        audio_stereo: np.ndarray,
+        sr: int,
+        options: TranscribeOptions,
+        progress_cb: ProgressCallback | None = None,
+    ) -> RawTranscriptionResult:
+        if progress_cb:
+            progress_cb(0.10, "Beat & tempo analysis")
+        beat_grid = estimate_beat_grid(audio_stereo, sr, options)
+
+        other_stem: np.ndarray | None = None
+        guitar_stem: np.ndarray | None = None
+        piano_track = audio_stereo
+        if not options.prefer_piano_solo:
+            if progress_cb:
+                progress_cb(0.30, "De-masking ensemble stems")
+            other_stem, piano_track, guitar_stem = _separate_ensemble_stems(
+                audio_stereo, sr, self.models_dir
+            )
+
+        if progress_cb:
+            progress_cb(0.58, "Running ByteDance High-Res Piano CRNN")
+        poly_piano = _transcribe_polyphonic_piano(piano_track, sr, self.models_dir)
+        violin_notes = (
+            extract_polyphonic_other_lead(other_stem, piano_track, sr, self.models_dir, min_ratio=0.35)
+            if other_stem is not None
+            else []
+        )
+        guitar_notes = (
+            extract_polyphonic_other_lead(
+                guitar_stem, piano_track, sr, self.models_dir, min_ratio=0.0, stem_label="guitar"
+            )
+            if guitar_stem is not None
+            else []
+        )
+        default_notes, stems = build_ensemble_voice_candidates(
+            poly_piano, violin_notes, other_stem, piano_track, sr, piano_first=True, guitar_notes=guitar_notes
+        )
+        return RawTranscriptionResult(notes=default_notes, beat_grid=beat_grid, stem_candidates=stems)
 
 
 class AnimeBgmEngine(BaseTranscriber):
-    """Engine 3: Specialized for Anime Violin+Piano ensembles and Piano Solo BGM."""
+    """Engine 3: HTDemucs 6-Stem separation exposing Pure Lead, Piano, Violin/Winds, Guitar, Sub-Melody, & Blend."""
 
     engine_id = "anime_bgm"
 
@@ -176,46 +197,38 @@ class AnimeBgmEngine(BaseTranscriber):
         progress_cb: ProgressCallback | None = None,
     ) -> RawTranscriptionResult:
         if progress_cb:
-            progress_cb(0.10, "Tracking tempo & waltz/common meter")
+            progress_cb(0.10, "Tracking tempo & meter")
         beat_grid = estimate_beat_grid(audio_stereo, sr, options)
 
-        other_stem = None
-        piano_stem = audio_stereo
+        other_stem, piano_stem, guitar_stem = None, audio_stereo, None
         if not options.prefer_piano_solo:
             if progress_cb:
-                progress_cb(0.28, "Separating Violin/Lead & Piano stems")
-            other_stem, piano_stem = _separate_violin_and_piano(audio_stereo, sr, self.models_dir)
+                progress_cb(0.28, "Running HTDemucs 6-Stem separation")
+            other_stem, piano_stem, guitar_stem = _separate_ensemble_stems(
+                audio_stereo, sr, self.models_dir
+            )
 
         if progress_cb:
-            progress_cb(0.58, "Transcribing Piano polyphony & Skyline melody")
+            progress_cb(0.60, "Transcribing Piano polyphony")
         poly_piano = _transcribe_polyphonic_piano(piano_stem, sr, self.models_dir)
-        piano_melody = extract_skyline_melody(poly_piano, stem_label="piano")
-        stems: dict[str, list[RawNoteEvent]] = {"piano": piano_melody}
 
         violin_notes: list[RawNoteEvent] = []
-        if other_stem is not None and float(np.max(np.abs(other_stem))) > 0.025:
+        if other_stem is not None:
             if progress_cb:
-                progress_cb(0.78, "Extracting Violin/Lead melody contour")
-            v_16k = to_mono(other_stem, orig_sr=sr, target_sr=16000)
-            v_res = extract_pitch_with_rmvpe_or_fcpe(v_16k, self.models_dir, source_stem="violin")
-            if v_res:
-                violin_notes = v_res
-            else:
-                v_22k = to_mono(other_stem, orig_sr=sr, target_sr=22050)
-                violin_notes = run_pyin_monophonic(v_22k, source_stem="violin")
-            if violin_notes:
-                stems["violin"] = violin_notes
-
-        if violin_notes:
-            merged = merge_lead_and_accompaniment(
-                violin_notes,
-                piano_melody,
-                min_gap_sec=1.6,
-                total_duration_sec=len(audio_stereo) / float(sr),
+                progress_cb(0.80, "Extracting Strings / Winds melody")
+            violin_notes = extract_polyphonic_other_lead(
+                other_stem, piano_stem, sr, self.models_dir, min_ratio=0.30
             )
-        else:
-            merged = piano_melody
-
+        guitar_notes = (
+            extract_polyphonic_other_lead(
+                guitar_stem, piano_stem, sr, self.models_dir, min_ratio=0.0, stem_label="guitar"
+            )
+            if guitar_stem is not None
+            else []
+        )
+        default_notes, stems = build_ensemble_voice_candidates(
+            poly_piano, violin_notes, other_stem, piano_stem, sr, piano_first=False, guitar_notes=guitar_notes
+        )
         if progress_cb:
-            progress_cb(0.96, "Finalizing anime BGM melody")
-        return RawTranscriptionResult(notes=merged, beat_grid=beat_grid, stem_candidates=stems)
+            progress_cb(0.96, "Finalizing melody tracks")
+        return RawTranscriptionResult(notes=default_notes, beat_grid=beat_grid, stem_candidates=stems)

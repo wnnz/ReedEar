@@ -48,9 +48,15 @@ class AppSettingRow(CardWidget):
 
 
 class AppScrollArea(ScrollArea):
-    """Transparent Fluent smooth scroll container."""
+    """Transparent Fluent smooth scroll container keeping inner viewport synced with theme."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent=parent)
         self.setWidgetResizable(True)
+        self.enableTransparentBackground()
+
+    def setWidget(self, widget: QWidget) -> None:
+        if not widget.objectName():
+            widget.setObjectName("app_scroll_content")
+        super().setWidget(widget)
         self.enableTransparentBackground()

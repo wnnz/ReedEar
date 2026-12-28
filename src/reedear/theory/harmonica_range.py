@@ -98,28 +98,49 @@ def transpose_score(doc: ScoreDocument, semitones: int) -> None:
     diagnose_and_mark_range(doc)
 
 
+def _fold_single_phrases(phrases: list[list[ScoreNote]], min_midi: int, max_midi: int) -> None:
+    """Shift genuinely out-of-range phrases by +/-12, then fold isolated single-note outliers."""
+    for phrase in phrases:
+        p_vals = [n.midi_pitch for n in phrase if n.midi_pitch is not None]
+        if not p_vals:
+            continue
+        low_ratio = sum(1 for p in p_vals if p < min_midi) / len(p_vals)
+        high_ratio = sum(1 for p in p_vals if p > max_midi) / len(p_vals)
+        if low_ratio >= 0.35 and max(p_vals) + 12 <= max_midi - 4:
+            for n in phrase:
+                if n.midi_pitch is not None:
+                    n.midi_pitch += 12
+        elif high_ratio >= 0.35 and min(p_vals) - 12 >= min_midi:
+            for n in phrase:
+                if n.midi_pitch is not None:
+                    n.midi_pitch -= 12
+        for n in phrase:
+            while n.midi_pitch is not None and n.midi_pitch < min_midi and n.midi_pitch + 12 <= max_midi:
+                n.midi_pitch += 12
+            while n.midi_pitch is not None and n.midi_pitch > max_midi and n.midi_pitch - 12 >= min_midi:
+                n.midi_pitch -= 12
+
+
 def adapt_score_to_harmonica(doc: ScoreDocument, preset_id: str | None = None) -> None:
-    """Fold out-of-range notes into playable harmonica range by whole musical phrases."""
+    """Fold out-of-range notes into playable harmonica range without false single-leak octave jumps."""
     spec = get_harmonica_spec(preset_id or doc.harmonica_preset)
     all_notes = [note for _, note in doc.all_notes()]
     pitched = [n.midi_pitch for n in all_notes if n.midi_pitch is not None]
     if not pitched:
         return
 
-    # Step 1: Global octave lift/drop (e.g. male pop vocals C3..A4 -> C4..A5)
     median_p = sorted(pitched)[len(pitched) // 2]
     while median_p < spec.min_midi + 3:
         for n in all_notes:
             if n.midi_pitch is not None:
                 n.midi_pitch += 12
         median_p += 12
-    while median_p > spec.max_midi - 3:
+    while median_p > spec.max_midi - 6:
         for n in all_notes:
             if n.midi_pitch is not None:
                 n.midi_pitch -= 12
         median_p -= 12
 
-    # Step 2: Segment into phrases split by rests and fold overflowing phrases together
     phrases: list[list[ScoreNote]] = []
     current: list[ScoreNote] = []
     for n in all_notes:
@@ -132,19 +153,7 @@ def adapt_score_to_harmonica(doc: ScoreDocument, preset_id: str | None = None) -
     if current:
         phrases.append(current)
 
-    for phrase in phrases:
-        p_vals = [n.midi_pitch for n in phrase if n.midi_pitch is not None]
-        if not p_vals:
-            continue
-        if min(p_vals) < spec.min_midi and max(p_vals) + 12 <= spec.max_midi:
-            for n in phrase:
-                if n.midi_pitch is not None:
-                    n.midi_pitch += 12
-        elif max(p_vals) > spec.max_midi and min(p_vals) - 12 >= spec.min_midi:
-            for n in phrase:
-                if n.midi_pitch is not None:
-                    n.midi_pitch -= 12
-
+    _fold_single_phrases(phrases, spec.min_midi, spec.max_midi)
     refresh_score_pitches(doc)
     diagnose_and_mark_range(doc, spec.preset_id)
 

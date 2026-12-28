@@ -22,14 +22,19 @@ class WaveformBar(AppCard):
         super().__init__(parent=parent)
         self.setFixedHeight(112)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 6, 14, 8)
-        layout.setSpacing(2)
+        layout.setContentsMargins(12, 6, 12, 8)
+        layout.setSpacing(4)
 
         hdr = QHBoxLayout()
-        self.lbl_title = AppCaptionLabel(text_key="studio.waveform.title", parent=self)
-        self.lbl_beat1 = AppCaptionLabel(text_key="studio.waveform.beat1", parent=self, sec=0.0)
-        hdr.addWidget(self.lbl_title)
-        hdr.addStretch(1)
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(8)
+        self.lbl_title = AppCaptionLabel(
+            text_key="studio.waveform.title", parent=self, word_wrap=False, shrinkable=True
+        )
+        self.lbl_beat1 = AppCaptionLabel(
+            text_key="studio.waveform.beat1", parent=self, word_wrap=False, sec=0.0
+        )
+        hdr.addWidget(self.lbl_title, stretch=1)
         hdr.addWidget(self.lbl_beat1)
         layout.addLayout(hdr)
 

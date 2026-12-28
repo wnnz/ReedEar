@@ -1,4 +1,4 @@
-"""Primary Score Studio page orchestrating transcription, Jianpu canvas, waveform, and audio."""
+"""Primary Score Studio page bound to active song projects with automatic persistence."""
 
 from __future__ import annotations
 
@@ -6,40 +6,32 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeyEvent
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 
+from reedear.audio.instruments import get_instrument_spec
 from reedear.audio.player import DualTrackPlayer
 from reedear.audio.synth import synthesize_score_audio
 from reedear.config import ConfigStore
-from reedear.engines.hardware import detect_hardware_status
+from reedear.engines.hardware import detect_hardware_status, set_preferred_compute_device
 from reedear.i18n import i18n, tr
-from reedear.models.raw import RawNoteEvent, TranscribeOptions
+from reedear.models.raw import RawNoteEvent
 from reedear.models.score import ScoreDocument
-from reedear.theory.demo_catalog import DEMO_IDS, build_demo_by_id
 from reedear.theory.harmonica_range import adapt_score_to_harmonica, diagnose_and_mark_range
-from reedear.theory.key_detector import refresh_score_pitches
 from reedear.ui.canvas import JianpuScoreView
 from reedear.ui.components import NoteInspectorBar, StudioToolbar, TransportBar, WaveformBar
-from reedear.ui.pages.studio_io import (
-    apply_doc_mutation,
-    load_saved_project_bundle,
-    prompt_and_save_project,
-    requantize_from_raw,
-    save_autosave_draft,
-)
-from reedear.ui.pages.studio_wiring import wire_studio_canvas_and_transport, wire_studio_toolbar
+from reedear.ui.pages import studio_io, studio_voices, studio_wiring
 from reedear.ui.widgets import AppButton, AppCaptionLabel, AppFileDialog, AppProgressBar, AppToast
-from reedear.ui.workers import SynthRefreshWorker, TranscribeWorker, TranscriptionJobOutput
-
-_DEMO_KEYS = {"childhood": "score.demo_title", "vocal_pop": "score.demo_pop_title", "anime_waltz": "score.demo_waltz_title"}
+from reedear.ui.workers import SynthRefreshWorker, TranscribeWorker
 
 
 class StudioPage(QWidget):
     """Main interactive Digital Jianpu transcription & editing studio."""
 
     project_saved = Signal()
+    back_to_library_requested = Signal()
+    instrument_changed = Signal(str)
 
     def __init__(self, store: ConfigStore, parent: QWidget | None = None) -> None:
         super().__init__(parent=parent)
@@ -48,6 +40,7 @@ class StudioPage(QWidget):
         self._store = store
         self._hw = detect_hardware_status()
         self.player = DualTrackPlayer(sr=44100)
+        self._active_project_file: Path | None = None
         self._orig_audio: np.ndarray | None = None
         self._raw_notes: list[RawNoteEvent] = []
         self._stem_candidates: dict[str, list[RawNoteEvent]] = {}
@@ -58,8 +51,8 @@ class StudioPage(QWidget):
         self._syncing = False
 
         self._build_ui()
-        wire_studio_toolbar(self)
-        wire_studio_canvas_and_transport(self)
+        studio_wiring.wire_studio_toolbar(self)
+        studio_wiring.wire_studio_canvas_and_transport(self)
         self._unsub_i18n = i18n.subscribe(self._on_locale_switched)
 
         self._timer = QTimer(self)
@@ -68,16 +61,35 @@ class StudioPage(QWidget):
         self._timer.start()
         self.load_demo(show_toast=False)
 
+    @property
+    def active_project_file(self) -> Path | None:
+        return self._active_project_file
+
+    def refresh_engine_choices(self, preferred: str = "") -> None:
+        self.toolbar.refresh_engine_options(self._store.config.resolved_models_dir(), preferred)
+
+    def current_model_label(self) -> str:
+        return self.toolbar.sel_engine.currentText() or self._store.config.default_engine
+
+    def _on_engine_changed(self, engine_id: str) -> None:
+        if engine_id:
+            self._store.config.default_engine = engine_id  # type: ignore[assignment]
+            self._store.save()
+        if self._worker is None or not self._worker.isRunning():
+            self._refresh_status_banner()
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(6)
         self.toolbar = StudioToolbar(self)
-        self.toolbar.sel_engine.set_value(self._store.config.default_engine)
+        self.refresh_engine_choices(self._store.config.default_engine)
         self.toolbar.sel_harmonica.set_value(self._store.config.default_harmonica)
         self.toolbar.sel_notation.set_value(self._store.config.notation_mode)
 
         prog_row = QHBoxLayout()
+        prog_row.setContentsMargins(0, 0, 0, 0)
+        prog_row.setSpacing(8)
         self.progress_bar = AppProgressBar(self)
         self.progress_bar.setVisible(False)
         self.btn_cancel = AppButton("studio.btn.cancel", icon=FIF.CLOSE, parent=self)
@@ -86,13 +98,12 @@ class StudioPage(QWidget):
         prog_row.addWidget(self.progress_bar, stretch=1)
         prog_row.addWidget(self.btn_cancel)
 
-        self.lbl_status = AppCaptionLabel(
-            text_key="studio.waveform.empty", parent=self, word_wrap=False, hw=self._hw.badge_text(i18n.locale)
-        )
+        self.lbl_status = AppCaptionLabel(parent=self, word_wrap=False, shrinkable=True)
         self.waveform = WaveformBar(self)
         self.score_view = JianpuScoreView(self)
         self.inspector = NoteInspectorBar(self)
         self.transport = TransportBar(self)
+        self.transport.sel_instrument.set_value(self._store.config.midi_instrument)
 
         root.addWidget(self.toolbar)
         root.addLayout(prog_row)
@@ -102,118 +113,80 @@ class StudioPage(QWidget):
         root.addWidget(self.inspector)
         root.addWidget(self.transport)
 
-    def _on_locale_switched(self, locale: str) -> None:
+    def _refresh_status_banner(self) -> None:
+        set_preferred_compute_device(self._store.config.compute_device)
+        hw_txt = self._hw.badge_text(i18n.locale)
+        if self._active_project_file is not None and (doc := self.score_view.document) is not None:
+            self.lbl_status.set_text_key(
+                "studio.project_active", title=doc.title, model=self.current_model_label(), hw=hw_txt
+            )
+        else:
+            self.lbl_status.set_text_key("studio.waveform.empty", hw=hw_txt)
+
+    def _on_locale_switched(self, _locale: str) -> None:
         if self._worker is None or not self._worker.isRunning():
-            self.lbl_status.set_text_key("studio.waveform.empty", hw=self._hw.badge_text(locale))
+            self._refresh_status_banner()
+        studio_voices.sync_studio_voice_selectors(self)
         self.score_view.rebuild_layout()
 
-    def load_demo(self, show_toast: bool = False) -> None:
-        self.player.stop()
-        self._demo_idx = (self._demo_idx + 1) % len(DEMO_IDS)
-        demo_id = DEMO_IDS[self._demo_idx]
-        doc = build_demo_by_id(demo_id, title_override=tr(_DEMO_KEYS[demo_id]))
-        doc.harmonica_preset = self.toolbar.sel_harmonica.current_value() or "chromatic_12"
-        doc.notation_mode = self.toolbar.sel_notation.current_value() or "movable_do"
-        refresh_score_pitches(doc)
-        self._orig_audio, self._raw_notes, self._stem_candidates = None, [], {}
-        synth = synthesize_score_audio(doc, sr=44100, soundfont_path=self._store.config.soundfont_path)
-        self._sync_player_with_doc(doc, None, synth)
-        self._apply_document(doc)
-        if show_toast:
-            AppToast.info(self, tr("toast.demo_switched", idx=self._demo_idx + 1, total=len(DEMO_IDS), title=doc.title))
+    def flush_active_project(self) -> None:
+        if self._active_project_file is not None:
+            studio_io.persist_active_or_draft(self._store, self._active_project_file, self.score_view.document, self._raw_notes, self._stem_candidates)
 
-    def _sync_player_with_doc(self, doc: ScoreDocument, orig: np.ndarray | None, synth: np.ndarray) -> None:
-        self.player.set_ab_loop(None)
-        self.transport.set_ab_loop_badge(False)
-        self.player.configure_metronome_grid(doc.bpm, doc.beats_per_bar, doc.beat_unit, doc.first_downbeat_sec)
-        self.player.set_tracks(orig, synth)
-        self.waveform.set_audio_waveform(orig if orig is not None else synth, 44100, doc.first_downbeat_sec)
+    def load_demo(self, show_toast: bool = False) -> None:
+        studio_wiring.cycle_studio_demo(self, show_toast=show_toast)
+
+    def open_created_project(self, proj_file: str, media_path: str, engine_id: str) -> None:
+        if engine_id:
+            self.toolbar.sel_engine.set_value(engine_id)
+        self.open_file_path(proj_file)
+        if media_path and Path(media_path).exists():
+            self._current_media_path = media_path
+            studio_wiring.launch_studio_transcription(self, media_path)
 
     def open_file_path(self, file_path: str) -> None:
         p = Path(file_path)
         if not p.exists():
             return
         if p.name.endswith(".reedear.json") or p.suffix.lower() == ".json":
-            doc, self._raw_notes, self._stem_candidates, orig = load_saved_project_bundle(p)
+            self.flush_active_project()
+            self._active_project_file = p.resolve()
+            self._store.config.add_recent_project(str(self._active_project_file))
+            self._store.save()
+            doc, self._raw_notes, self._stem_candidates, orig = studio_io.load_saved_project_bundle(p)
             self._orig_audio, self._current_media_path = orig, doc.audio_path
-            synth = synthesize_score_audio(doc, 44100, self._store.config.soundfont_path)
-            self._sync_player_with_doc(doc, orig, synth)
+            synth = synthesize_score_audio(
+                doc, 44100, self._store.config.soundfont_path, 0, self._store.config.midi_instrument
+            )
+            studio_wiring.sync_player_tracks(self, doc, orig, synth)
             self._apply_document(doc)
+            self._refresh_status_banner()
             return
-        self._current_media_path = str(p)
-        self._start_transcription(str(p))
-
-    def _start_transcription(self, media_path: str) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            return
-        self.player.stop()
-        cfg = self._store.config
-        opts = TranscribeOptions(
-            engine_id=self.toolbar.sel_engine.current_value() or cfg.default_engine,
-            time_signature=self.toolbar.sel_meter.current_value() or "4/4",
-            extract_lyrics=cfg.extract_lyrics,
+        proj_file, staged = studio_io.stage_media_into_project(
+            self._store, self._active_project_file, str(p),
+            self.toolbar.sel_harmonica.current_value() or self._store.config.default_harmonica,
+            self.toolbar.sel_notation.current_value() or self._store.config.notation_mode,
         )
-        self.progress_bar.setValue(2)
-        self.progress_bar.setVisible(True)
-        self.btn_cancel.setVisible(True)
-        self._worker = TranscribeWorker(
-            media_path, opts, cfg.resolved_models_dir(),
-            self.toolbar.sel_notation.current_value() or cfg.notation_mode,
-            self.toolbar.sel_harmonica.current_value() or cfg.default_harmonica,
-            cfg.auto_fold_octaves, cfg.soundfont_path,
-        )
-        self._worker.progress.connect(
-            lambda p, m: (self.progress_bar.setValue(p), self.lbl_status.set_text_key("toast.transcribing", msg=m, pct=p))
-        )
-        self._worker.finished_ok.connect(self._on_worker_done)
-        self._worker.cancelled.connect(self._on_worker_cancelled)
-        self._worker.failed.connect(self._on_worker_failed)
-        self._worker.start()
+        self._active_project_file, self._current_media_path = proj_file, staged
+        self.project_saved.emit()
+        studio_wiring.launch_studio_transcription(self, staged)
 
     def _cancel_transcription(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
 
-    def _hide_progress(self) -> None:
+    def _end_worker_with_toast(self, key: str, err: str = "") -> None:
         self.progress_bar.setVisible(False)
         self.btn_cancel.setVisible(False)
-
-    def _on_worker_done(self, out: TranscriptionJobOutput) -> None:
-        self._hide_progress()
-        self._orig_audio, self._raw_notes = out.orig_audio, out.raw_result.notes
-        self._stem_candidates = out.raw_result.stem_candidates
-        self._sync_player_with_doc(out.score, out.orig_audio, out.synth_audio)
-        self._apply_document(out.score)
-        save_autosave_draft(self._store, out.score, self._raw_notes, self._stem_candidates)
-        msg = tr("toast.transcribe_done", measures=len(out.score.measures))
-        self.lbl_status.set_raw_text(msg)
-        AppToast.success(self, msg)
-
-    def _on_worker_cancelled(self) -> None:
-        self._hide_progress()
-        self.lbl_status.set_text_key("studio.waveform.empty", hw=self._hw.badge_text(i18n.locale))
-        AppToast.info(self, tr("toast.transcribe_cancelled"))
-
-    def _on_worker_failed(self, err: str) -> None:
-        self._hide_progress()
-        AppToast.error(self, tr("toast.transcribe_error", err=err))
+        self._refresh_status_banner()
+        AppToast.error(self, tr(key, err=err)) if err else AppToast.info(self, tr(key))
 
     def _apply_document(self, doc: ScoreDocument) -> None:
-        self._syncing = True
-        self.toolbar.sel_key.set_value(doc.key_signature)
-        self.toolbar.sel_meter.set_value(f"{doc.beats_per_bar}/{doc.beat_unit}")
-        self.toolbar.spin_bpm.setValue(doc.bpm)
-        self.toolbar.sel_harmonica.set_value(doc.harmonica_preset)
-        self.toolbar.sel_notation.set_value(doc.notation_mode)
-        self.toolbar.btn_slide.setChecked(doc.show_chromatic_slide)
-        self._syncing = False
-        self.inspector.update_range_diagnosis(diagnose_and_mark_range(doc))
-        self.inspector.set_available_stems(sorted(self._stem_candidates.keys()))
-        self.score_view.set_document(doc)
+        studio_wiring.apply_doc_to_studio_views(self, doc, sorted(self._stem_candidates.keys()))
 
     def _on_score_edited(self) -> None:
         self._mutate_doc(resynth=True)
-        save_autosave_draft(self._store, self.score_view.document, self._raw_notes, self._stem_candidates)
+        self._refresh_status_banner()
 
     def _mutate_doc(
         self, harmonica: str = "", notation: str = "", key_sig: str = "",
@@ -221,21 +194,39 @@ class StudioPage(QWidget):
     ) -> None:
         if self._syncing or (doc := self.score_view.document) is None:
             return
-        apply_doc_mutation(doc, harmonica, notation, key_sig, bpm, transpose, slide_marks)
+        studio_io.apply_doc_mutation(doc, harmonica, notation, key_sig, bpm, transpose, slide_marks)
         self.inspector.update_range_diagnosis(diagnose_and_mark_range(doc))
         self.score_view.rebuild_layout()
+        studio_io.persist_active_or_draft(
+            self._store, self._active_project_file, doc, self._raw_notes, self._stem_candidates
+        )
+        if self._active_project_file is not None:
+            self.project_saved.emit()
         if resynth:
+            self.player.harmonica_preset = doc.harmonica_preset
             self.player.configure_metronome_grid(doc.bpm, doc.beats_per_bar, doc.beat_unit, doc.first_downbeat_sec)
             min_len = len(self._orig_audio) if self._orig_audio is not None else 0
-            self._synth_worker = SynthRefreshWorker(doc, 44100, self._store.config.soundfont_path, min_len)
+            self._synth_worker = SynthRefreshWorker(
+                doc, 44100, self._store.config.soundfont_path, min_len, self._store.config.midi_instrument
+            )
             self._synth_worker.finished_ok.connect(lambda s: self.player.set_tracks(self._orig_audio, s))
             self._synth_worker.start()
 
-    def _on_meter_requantize(self, _val: object = None) -> None:
-        if self._syncing or not self._raw_notes or (doc := self.score_view.document) is None:
-            return
-        self._apply_document(requantize_from_raw(doc, self._raw_notes, self.toolbar.sel_meter.current_value()))
+    def set_midi_instrument(self, instrument_id: str) -> None:
+        inst = get_instrument_spec(instrument_id).instrument_id
+        self._store.config.midi_instrument = inst  # type: ignore[assignment]
+        self._store.save()
+        self.transport.sel_instrument.set_value(inst)
+        self.player.instrument_id = inst
+        self.player.soundfont_path = self._store.config.soundfont_path
+        self.instrument_changed.emit(inst)
         self._mutate_doc(resynth=True)
+
+    def _on_meter_requantize(self, _val: object = None) -> None:
+        if not self._syncing and self._raw_notes and (doc := self.score_view.document) is not None:
+            rebuilt = studio_io.requantize_from_raw(doc, self._raw_notes, self.toolbar.sel_meter.current_value())
+            self._apply_document(rebuilt)
+            self._mutate_doc(resynth=True)
 
     def _on_beat1_changed(self, sec: float) -> None:
         if doc := self.score_view.document:
@@ -258,8 +249,7 @@ class StudioPage(QWidget):
             self.score_view.switch_selected_measures_stem(notes)
 
     def _retranscribe_current(self) -> None:
-        if self._current_media_path and Path(self._current_media_path).exists():
-            self._start_transcription(self._current_media_path)
+        studio_wiring.retranscribe_studio_current(self)
 
     def _prompt_import_media(self) -> None:
         flt = "Media & Projects (*.mp3 *.wav *.flac *.ogg *.m4a *.mp4 *.mkv *.mid *.midi *.json)"
@@ -267,7 +257,9 @@ class StudioPage(QWidget):
             self.open_file_path(path)
 
     def _save_project(self) -> None:
-        if prompt_and_save_project(self, self._store, self.score_view.document, self._raw_notes, self._stem_candidates):
+        if saved := studio_io.save_or_create_bound_project(self, self._store, self._active_project_file, self.score_view.document, self._raw_notes, self._stem_candidates):
+            self._active_project_file = saved
+            self._refresh_status_banner()
             self.project_saved.emit()
 
     def _toggle_play(self) -> None:
@@ -277,17 +269,23 @@ class StudioPage(QWidget):
     def _stop_play(self) -> None:
         self.player.stop()
         self.transport.set_playing_state(False)
-        cur = self.player.current_time_sec
-        self.score_view.set_playhead_time(cur, visible=False)
-        self.waveform.set_playhead_sec(cur)
+        self.score_view.set_playhead_time(self.player.current_time_sec, visible=False)
+        self.waveform.set_playhead_sec(self.player.current_time_sec)
 
     def _on_playback_tick(self) -> None:
-        cur, dur, playing = self.player.current_time_sec, self.player.duration_sec, self.player.is_playing
-        self.transport.set_playing_state(playing)
+        cur, dur, on = self.player.current_time_sec, self.player.duration_sec, self.player.is_playing
+        self.transport.set_playing_state(on)
         self.transport.update_position(cur, dur)
-        if playing:
+        if on:
             self.waveform.set_playhead_sec(cur)
             self.score_view.set_playhead_time(cur, visible=True)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self.inspector.edit_lyric.hasFocus() and not self.toolbar.spin_bpm.hasFocus():
+            self.score_view.keyPressEvent(event)
+            if event.isAccepted():
+                return
+        super().keyPressEvent(event)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
